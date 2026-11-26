@@ -127,6 +127,10 @@ export interface LessonKeyword {
   pronunciation?: string; // Phiên âm (IPA cho Tiếng Anh, Pinyin cho Tiếng Trung, Romaji cho Tiếng Nhật...)
   cardType?: 'vocab' | 'sentence' | 'concept';
   ttsLang?: SupportedTtsLang; // Mã ngôn ngữ đọc âm thanh (VD: 'en-US', 'zh-CN', '' nếu không bật loa)
+  // Nguồn gốc bài học khi ghép thẻ từ nhiều bài thành bộ Flashcard tự chọn trên Lịch
+  sourceLessonId?: string;
+  sourceSubject?: string;
+  sourceUnitTitle?: string;
 }
 
 export interface Lesson {

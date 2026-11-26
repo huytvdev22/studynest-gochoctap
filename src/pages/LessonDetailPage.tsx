@@ -47,7 +47,8 @@ import {
   saveStudentSrsStates,
   submitStudentCompletion,
 } from '@/services/studyNestService';
-import { formatDateInTimezone } from '@/lib/date';
+import { formatDateInTimezone, formatVietnameseDate } from '@/lib/date';
+import { AssignToDatePopover } from '@/components/study/AssignToDatePopover';
 import { ModalDialog } from '@/components/ui/ModalPortal';
 import { showAlertDialog } from '@/lib/alertDialog';
 import {
@@ -81,6 +82,7 @@ export function LessonDetailPage() {
   const [showFlashcardPlayer, setShowFlashcardPlayer] =
     useState<boolean>(false);
   const [assignMessage, setAssignMessage] = useState<string | null>(null);
+  const [assignDateLink, setAssignDateLink] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [savingNote, setSavingNote] = useState<boolean>(false);
 
@@ -376,28 +378,48 @@ export function LessonDetailPage() {
     }
   };
 
-  const handleAssignFlashcardDeck = async () => {
-    if (lesson.keywords.length === 0) return;
+  const handleAssignFlashcardDeck = async (targetDate: string = todayStr) => {
     setSavingNote(true);
     try {
-      await saveAssignment(studyClass.id, user.uid, {
+      const created = await saveAssignment(studyClass.id, user.uid, {
         sessionId: null,
         lessonId: lesson.id,
-        title: `Học Flashcard: ${lesson.unitTitle ? `${lesson.unitTitle} - ` : ''}${lesson.title}`,
-        description: `Ôn tập ${lesson.keywords.length} thẻ ghi nhớ trong bài "${lesson.title}" (${lesson.subject}).`,
-        dueDate: todayStr,
+        title:
+          lesson.keywords.length > 0
+            ? `Học Flashcard: ${lesson.unitTitle ? `${lesson.unitTitle} - ` : ''}${lesson.title}`
+            : `Học bài: ${lesson.title}`,
+        description:
+          lesson.keywords.length > 0
+            ? `Ôn tập ${lesson.keywords.length} thẻ ghi nhớ trong bài "${lesson.title}" (${lesson.subject}).`
+            : lesson.goal || `Học bài "${lesson.title}" (${lesson.subject}).`,
+        dueDate: targetDate,
         assignedStudentUids: ['ALL'],
         starsReward: 3,
-        taskType: 'flashcard',
+        taskType: lesson.keywords.length > 0 ? 'flashcard' : 'standard',
         subject: lesson.subject,
         unitTitle: lesson.unitTitle,
         ttsLang: lessonTtsLang,
-        flashcards: lesson.keywords,
+        flashcards: lesson.keywords.map((kw) => ({
+          ...kw,
+          sourceLessonId: lesson.id,
+          sourceSubject: lesson.subject,
+          sourceUnitTitle: lesson.unitTitle || 'Chung',
+        })),
       });
+      setClassAssignments((prev) => [
+        ...prev.filter((a) => a.id !== created.id),
+        created,
+      ]);
       setAssignMessage(
-        'Đã thêm bài học này vào mục "Hôm nay học gì" của học sinh!'
+        targetDate === todayStr
+          ? 'Đã thêm bài học này vào mục "Hôm nay học gì" của học sinh!'
+          : `Đã lên lịch bài học này vào ${formatVietnameseDate(targetDate)}!`
       );
-      setTimeout(() => setAssignMessage(null), 3500);
+      setAssignDateLink(targetDate);
+      setTimeout(() => {
+        setAssignMessage(null);
+        setAssignDateLink(null);
+      }, 5000);
     } finally {
       setSavingNote(false);
     }
@@ -439,16 +461,23 @@ export function LessonDetailPage() {
             </button>
           )}
 
-          {isInstructorOrOwner && lesson.keywords.length > 0 && (
-            <button
-              type="button"
-              disabled={savingNote}
-              onClick={() => void handleAssignFlashcardDeck()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-brand-300 bg-brand-50 px-3.5 py-2 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Thêm vào bài học hôm nay
-            </button>
+          {isInstructorOrOwner && (
+            <AssignToDatePopover
+              todayStr={todayStr}
+              isAddedToToday={classAssignments.some(
+                (a) => a.lessonId === lesson.id && a.dueDate === todayStr
+              )}
+              scheduledFutureDates={classAssignments
+                .filter((a) => a.lessonId === lesson.id && a.dueDate > todayStr)
+                .map((a) => a.dueDate)}
+              busy={savingNote}
+              size="md"
+              primaryLabel="Thêm vào hôm nay"
+              addedLabel="Đã thêm hôm nay"
+              onAssignToDate={(targetDate) =>
+                handleAssignFlashcardDeck(targetDate)
+              }
+            />
           )}
 
           {isInstructorOrOwner && (
@@ -500,9 +529,19 @@ export function LessonDetailPage() {
       </div>
 
       {assignMessage && (
-        <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          {assignMessage}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            {assignMessage}
+          </span>
+          {assignDateLink && (
+            <Link
+              to={`/app/classes/${studyClass.id}/sessions?view=calendar&date=${assignDateLink}`}
+              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+            >
+              Xem trên Lịch
+            </Link>
+          )}
         </div>
       )}
 

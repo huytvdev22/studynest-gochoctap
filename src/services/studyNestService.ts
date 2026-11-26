@@ -1161,6 +1161,36 @@ export async function deleteAssignment(
   await deleteDoc(doc(db, 'classes', classId, 'assignments', assignmentId));
 }
 
+/**
+ * Cập nhật nhanh ngày thực hiện (dueDate) của một nhiệm vụ/bài học đã lên lịch (dùng cho kéo-thả hoặc đổi ngày trên Lịch).
+ */
+export async function updateAssignmentDueDate(
+  classId: string,
+  assignmentId: string,
+  newDueDate: string
+): Promise<void> {
+  const now = Timestamp.now();
+
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    const existing = state.assignments[classId]?.[assignmentId];
+    if (!existing) return;
+    state.assignments[classId][assignmentId] = {
+      ...existing,
+      dueDate: newDueDate,
+      updatedAt: now,
+    };
+    saveDemoState(state);
+    return;
+  }
+
+  const { db } = getFirebaseServices();
+  await updateDoc(doc(db, 'classes', classId, 'assignments', assignmentId), {
+    dueDate: newDueDate,
+    updatedAt: now,
+  });
+}
+
 // ============================================================================
 // Learning Records (Student Submissions & Instructor Confirmations)
 // ============================================================================
@@ -1438,6 +1468,64 @@ export async function saveStudentSrsStates(params: {
   };
   await setDoc(ref, created);
   return params.srsStates;
+}
+
+/**
+ * Dời ngày hẹn ôn tập (nextReviewDate) cho một nhóm thẻ SRS của học sinh (dùng khi giáo viên muốn giãn tải ngày quá đông).
+ */
+export async function rescheduleStudentSrsCards(params: {
+  classId: string;
+  studentUid: string;
+  cardKeys: string[];
+  newNextReviewDate: string;
+}): Promise<Record<string, SrsCardProgress>> {
+  const { classId, studentUid, cardKeys, newNextReviewDate } = params;
+  const now = Timestamp.now();
+  const srsDocId = `srs_${studentUid}`;
+  const keySet = new Set(cardKeys);
+
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    const existing = state.learningRecords[classId]?.[srsDocId];
+    if (!existing?.srsStates) return {};
+    const nextStates: Record<string, SrsCardProgress> = { ...existing.srsStates };
+    for (const k of keySet) {
+      if (nextStates[k]) {
+        nextStates[k] = {
+          ...nextStates[k],
+          nextReviewDate: newNextReviewDate,
+        };
+      }
+    }
+    state.learningRecords[classId][srsDocId] = {
+      ...existing,
+      srsStates: nextStates,
+      updatedAt: now,
+    };
+    saveDemoState(state);
+    return nextStates;
+  }
+
+  const { db } = getFirebaseServices();
+  const ref = doc(db, 'classes', classId, 'learningRecords', srsDocId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return {};
+  const existing = snap.data() as LearningRecord;
+  const currentStates = existing.srsStates || {};
+  const nextStates: Record<string, SrsCardProgress> = { ...currentStates };
+  for (const k of keySet) {
+    if (nextStates[k]) {
+      nextStates[k] = {
+        ...nextStates[k],
+        nextReviewDate: newNextReviewDate,
+      };
+    }
+  }
+  await updateDoc(ref, {
+    srsStates: nextStates,
+    updatedAt: now,
+  });
+  return nextStates;
 }
 
 export async function confirmOrReviewLearningRecord(params: {

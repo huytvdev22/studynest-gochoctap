@@ -1,24 +1,28 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
+  CalendarClock,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Edit3,
   Eye,
   Layers,
+  List,
   Plus,
   Send,
   Star,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   Assignment,
   ClassMember,
   LearningRecord,
   Lesson,
+  ScheduleException,
+  ScheduleItem,
   SrsCardProgress,
 } from '@/types/domain';
 import { useAuth } from '@/contexts/AuthContext';
@@ -26,54 +30,105 @@ import { useClassContext } from '@/contexts/ClassContext';
 import {
   confirmOrReviewLearningRecord,
   deleteAssignment,
+  deleteScheduleException,
   getStudentSrsStates,
   listAssignments,
   listClassMembers,
   listLearningRecords,
   listLessons,
+  listScheduleExceptions,
+  listSchedules,
+  rescheduleStudentSrsCards,
   saveAssignment,
+  saveScheduleException,
   saveStudentSrsStates,
   submitStudentCompletion,
+  updateAssignmentDueDate,
 } from '@/services/studyNestService';
-import { validateAssignmentInput } from '@/lib/validation';
-import { ModalDialog } from '@/components/ui/ModalPortal';
 import { showAlertDialog } from '@/lib/alertDialog';
-import { formatDateInTimezone, formatVietnameseDate } from '@/lib/date';
+import {
+  formatDateInTimezone,
+  formatVietnameseDate,
+  isValidDateString,
+} from '@/lib/date';
 import { EmptyState, UserAvatar } from '@/components/ui/ThemeBadges';
 import {
   FlashcardStudyModal,
   QuizTakeModal,
+  type StudyDeckCard,
 } from '@/components/study/InteractiveStudyModals';
-import { inferDefaultTtsLang } from '@/lib/studyAiAndSrs';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
+import {
+  ScheduleStudyModal,
+  type ScheduleModalTab,
+  type ScheduleStudySubmitPayload,
+} from '@/components/study/ScheduleStudyModal';
+import { StudyCalendarView } from '@/components/study/StudyCalendarView';
+import {
+  resolveAssignmentCardMeta,
+  type CalendarSrsCardItem,
+} from '@/lib/studyCalendar';
+
+type PageTabMode = 'calendar' | 'list';
 
 export function SessionsAndTasksPage() {
   const { user } = useAuth();
   const { studyClass, role, isInstructorOrOwner, isStudent } = useClassContext();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const initialViewParam = searchParams.get('view');
+  const initialDateParam = searchParams.get('date') || '';
+
+  const [pageTab, setPageTab] = useState<PageTabMode>(
+    initialViewParam === 'list' ? 'list' : 'calendar'
+  );
 
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [records, setRecords] = useState<LearningRecord[]>([]);
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [students, setStudents] = useState<ClassMember[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
+  const [exceptions, setExceptions] = useState<ScheduleException[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
-  // Modal tạo nhiệm vụ (Assignment)
-  const [showTaskModal, setShowTaskModal] = useState<boolean>(false);
-  const [taskTitle, setTaskTitle] = useState<string>('');
-  const [taskDesc, setTaskDesc] = useState<string>('');
-  const [taskDueDate, setTaskDueDate] = useState<string>('');
-  const [taskStars, setTaskStars] = useState<number>(3);
-  const [taskLessonId, setTaskLessonId] = useState<string>('');
-  const [taskAssignedUids, setTaskAssignedUids] = useState<string[]>(['ALL']);
-  const [taskError, setTaskError] = useState<string | null>(null);
+  // Tiến độ SRS: học sinh xem của chính mình; giáo viên xem theo học sinh được chọn (có cache)
+  const [selectedStudentUid, setSelectedStudentUid] = useState<string | null>(
+    null
+  );
+  const [srsByStudent, setSrsByStudent] = useState<
+    Record<string, Record<string, SrsCardProgress>>
+  >({});
+  const [loadingStudentSrs, setLoadingStudentSrs] = useState<boolean>(false);
 
-  // Học sinh nộp bài
+  // Modal lên lịch học / Flashcard / Nhiệm vụ
+  const [scheduleModalState, setScheduleModalState] = useState<{
+    open: boolean;
+    dateStr: string;
+    tab: ScheduleModalTab;
+    cardKeys: string[];
+  }>({
+    open: false,
+    dateStr: '',
+    tab: 'lesson',
+    cardKeys: [],
+  });
+
+  // Đổi ngày nhanh trong chế độ Danh sách
+  const [editingDateTaskId, setEditingDateTaskId] = useState<string | null>(null);
+  const [editingDateDraft, setEditingDateDraft] = useState<string>('');
+
+  // Học sinh nộp bài & Luyện tập
   const [studentNotes, setStudentNotes] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
-  const [srsStates, setSrsStates] = useState<Record<string, SrsCardProgress>>({});
   const [activeFlashcardTask, setActiveFlashcardTask] =
     useState<Assignment | null>(null);
   const [activeQuizTask, setActiveQuizTask] = useState<Assignment | null>(null);
+
+  // Ôn tập bộ từ SRS đến hạn (từ Lịch - không cần gắn Assignment)
+  const [activeSrsPractice, setActiveSrsPractice] = useState<{
+    title: string;
+    cards: StudyDeckCard[];
+  } | null>(null);
 
   // Xem chi tiết bài làm của học sinh
   const [viewingRecord, setViewingRecord] = useState<LearningRecord | null>(null);
@@ -92,29 +147,79 @@ export function SessionsAndTasksPage() {
     if (!studyClass || !user || !role) return;
     setLoading(true);
     try {
-      const today = formatDateInTimezone(new Date(), studyClass.timezone);
-      setTaskDueDate((prev) => prev || today);
-
-      const [asg, rec, les, mems, srsMap] = await Promise.all([
+      const [asg, rec, les, mems, scheds, exs] = await Promise.all([
         listAssignments(studyClass.id, user.uid, role),
-        listLearningRecords(studyClass.id, user.uid, role, 80),
+        listLearningRecords(studyClass.id, user.uid, role, 120),
         listLessons(studyClass.id, role),
         listClassMembers(studyClass.id),
-        getStudentSrsStates(studyClass.id, user.uid),
+        listSchedules(studyClass.id),
+        listScheduleExceptions(studyClass.id),
       ]);
+
+      const activeStudents = mems.filter((m) => m.role === 'student');
       setAssignments(asg);
       setRecords(rec);
       setLessons(les);
-      setStudents(mems.filter((m) => m.role === 'student'));
-      setSrsStates(srsMap);
+      setStudents(activeStudents);
+      setSchedules(scheds);
+      setExceptions(exs);
+
+      const targetSrsUid =
+        role === 'student'
+          ? user.uid
+          : selectedStudentUid &&
+            activeStudents.some((s) => s.uid === selectedStudentUid)
+          ? selectedStudentUid
+          : activeStudents[0]?.uid || null;
+
+      if (role !== 'student' && targetSrsUid !== selectedStudentUid) {
+        setSelectedStudentUid(targetSrsUid);
+      }
+
+      if (targetSrsUid) {
+        const srsMap = await getStudentSrsStates(studyClass.id, targetSrsUid);
+        setSrsByStudent((prev) => ({
+          ...prev,
+          [targetSrsUid]: srsMap,
+        }));
+      }
     } finally {
       setLoading(false);
     }
-  }, [studyClass, user, role]);
+  }, [studyClass, user, role, selectedStudentUid]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Đồng bộ tab nếu URL query param thay đổi từ bên ngoài (VD: bấm link từ Dashboard)
+  useEffect(() => {
+    const viewParam = searchParams.get('view');
+    if (viewParam === 'list') {
+      setPageTab('list');
+    } else if (viewParam === 'calendar') {
+      setPageTab('calendar');
+    }
+  }, [searchParams]);
+
+  // Khi giáo viên đổi học sinh trên sidebar Lịch -> tải SRS của học sinh đó nếu chưa có trong cache
+  const handleSelectStudent = async (uid: string | null) => {
+    setSelectedStudentUid(uid);
+    if (!studyClass || !uid || srsByStudent[uid]) return;
+    setLoadingStudentSrs(true);
+    try {
+      const map = await getStudentSrsStates(studyClass.id, uid);
+      setSrsByStudent((prev) => ({ ...prev, [uid]: map }));
+    } finally {
+      setLoadingStudentSrs(false);
+    }
+  };
+
+  const activeSrsUid = isStudent ? user?.uid || null : selectedStudentUid;
+  const activeSrsStates = useMemo(
+    () => (activeSrsUid ? srsByStudent[activeSrsUid] || {} : {}),
+    [activeSrsUid, srsByStudent]
+  );
 
   if (!studyClass || !user || !role) return null;
 
@@ -132,66 +237,131 @@ export function SessionsAndTasksPage() {
   }
 
   const today = formatDateInTimezone(new Date(), studyClass.timezone);
+  const validInitialDate = isValidDateString(initialDateParam)
+    ? initialDateParam
+    : today;
 
-  const toggleStudentTarget = (uid: string) => {
-    if (uid === 'ALL') {
-      setTaskAssignedUids(['ALL']);
-      return;
-    }
-    setTaskAssignedUids((prev) => {
-      const withoutAll = prev.filter((x) => x !== 'ALL');
-      if (withoutAll.includes(uid)) {
-        const next = withoutAll.filter((x) => x !== uid);
-        return next.length === 0 ? ['ALL'] : next;
-      }
-      return [...withoutAll, uid];
-    });
+  const handleSwitchTab = (nextTab: PageTabMode) => {
+    setPageTab(nextTab);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('view', nextTab);
+    setSearchParams(nextParams, { replace: true });
   };
 
-  const handleCreateTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTaskError(null);
-    const v = validateAssignmentInput({
-      title: taskTitle,
-      dueDate: taskDueDate,
-      starsReward: taskStars,
-      assignedStudentUids: taskAssignedUids,
-    });
-    if (!v.valid) {
-      setTaskError(v.error || 'Dữ liệu nhiệm vụ không hợp lệ.');
-      return;
-    }
-
-    const chosenLesson = lessons.find((l) => l.id === taskLessonId);
-    await saveAssignment(studyClass.id, user.uid, {
+  const handleCreateScheduledTask = async (
+    payload: ScheduleStudySubmitPayload
+  ) => {
+    const saved = await saveAssignment(studyClass.id, user.uid, {
       sessionId: null,
-      lessonId: taskLessonId || null,
-      title: taskTitle.trim(),
-      description: taskDesc.trim(),
-      dueDate: taskDueDate,
-      assignedStudentUids: taskAssignedUids,
-      starsReward: taskStars,
-      taskType:
-        chosenLesson && chosenLesson.keywords.length > 0
-          ? 'flashcard'
-          : 'standard',
-      subject: chosenLesson?.subject || '',
-      unitTitle: chosenLesson?.unitTitle || '',
-      ttsLang: chosenLesson
-        ? inferDefaultTtsLang(chosenLesson.subject, chosenLesson.ttsLang)
-        : '',
-      flashcards: chosenLesson?.keywords || [],
+      lessonId: payload.lessonId,
+      title: payload.title,
+      description: payload.description,
+      dueDate: payload.dueDate,
+      assignedStudentUids: payload.assignedStudentUids,
+      starsReward: payload.starsReward,
+      taskType: payload.taskType,
+      subject: payload.subject,
+      unitTitle: payload.unitTitle,
+      ttsLang: payload.ttsLang,
+      flashcards: payload.flashcards,
     });
-    setTaskTitle('');
-    setTaskDesc('');
-    setTaskLessonId('');
-    setShowTaskModal(false);
-    await loadAll();
+    setAssignments((prev) =>
+      [...prev.filter((a) => a.id !== saved.id), saved].sort((a, b) =>
+        a.dueDate.localeCompare(b.dueDate)
+      )
+    );
+  };
+
+  const handleRescheduleAssignment = async (
+    assignmentId: string,
+    newDueDate: string
+  ) => {
+    if (!isValidDateString(newDueDate)) return;
+    // Cập nhật lạc quan trên giao diện trước
+    const previous = assignments;
+    setAssignments((prev) =>
+      prev
+        .map((a) => (a.id === assignmentId ? { ...a, dueDate: newDueDate } : a))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+    );
+    try {
+      await updateAssignmentDueDate(studyClass.id, assignmentId, newDueDate);
+    } catch (err) {
+      console.error('Lỗi đổi ngày nhiệm vụ:', err);
+      setAssignments(previous);
+      showAlertDialog('Không thể đổi ngày nhiệm vụ. Vui lòng thử lại!');
+    }
   };
 
   const handleDeleteTask = async (assignmentId: string) => {
     await deleteAssignment(studyClass.id, assignmentId);
-    await loadAll();
+    setAssignments((prev) => prev.filter((a) => a.id !== assignmentId));
+  };
+
+  const handleRescheduleSrsCards = async (
+    cardKeys: string[],
+    newDateStr: string
+  ) => {
+    if (!activeSrsUid || cardKeys.length === 0 || !isValidDateString(newDateStr)) {
+      return;
+    }
+    try {
+      const updatedMap = await rescheduleStudentSrsCards({
+        classId: studyClass.id,
+        studentUid: activeSrsUid,
+        cardKeys,
+        newNextReviewDate: newDateStr,
+      });
+      setSrsByStudent((prev) => ({
+        ...prev,
+        [activeSrsUid]: updatedMap,
+      }));
+    } catch (err) {
+      console.error('Lỗi dời lịch ôn SRS:', err);
+      showAlertDialog('Không thể dời ngày hẹn ôn thẻ SRS. Vui lòng thử lại!');
+    }
+  };
+
+  const handleToggleDayOff = async (
+    dateStr: string,
+    existing?: ScheduleException
+  ) => {
+    try {
+      if (existing?.isDayOff) {
+        await deleteScheduleException(studyClass.id, existing.id);
+        setExceptions((prev) => prev.filter((e) => e.id !== existing.id));
+      } else {
+        const saved = await saveScheduleException(studyClass.id, user.uid, {
+          date: dateStr,
+          reason: 'Ngày nghỉ linh hoạt',
+          isDayOff: true,
+        });
+        setExceptions((prev) => [
+          ...prev.filter((e) => e.id !== saved.id),
+          saved,
+        ]);
+      }
+    } catch (err) {
+      console.error('Lỗi cập nhật ngày nghỉ:', err);
+      showAlertDialog('Không thể cập nhật trạng thái ngày nghỉ.');
+    }
+  };
+
+  const handleOpenPracticeSrsCards = (
+    cards: CalendarSrsCardItem[],
+    title: string
+  ) => {
+    if (cards.length === 0) return;
+    setActiveSrsPractice({
+      title,
+      cards: cards.map((c) => ({
+        lessonId: c.lessonId,
+        subject: c.subject,
+        unitTitle: c.unitTitle,
+        keyword: c.keyword,
+        ttsLang: c.ttsLang,
+      })),
+    });
   };
 
   const handleStudentSubmit = async (task: Assignment) => {
@@ -212,7 +382,9 @@ export function SessionsAndTasksPage() {
       await loadAll();
     } catch (err) {
       console.error('Lỗi khi nộp bài:', err);
-      showAlertDialog('Không thể gửi báo cáo hoàn thành. Vui lòng kiểm tra lại kết nối mạng!');
+      showAlertDialog(
+        'Không thể gửi báo cáo hoàn thành. Vui lòng kiểm tra lại kết nối mạng!'
+      );
     } finally {
       setSubmittingId(null);
     }
@@ -251,562 +423,544 @@ export function SessionsAndTasksPage() {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Danh sách Nhiệm vụ & Bài tập */}
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
-              Nhiệm vụ & Bài tập ({assignments.length})
-            </h1>
-            <p className="text-xs text-slate-500">
-              Giao bài học, bài tập về nhà hoặc đề kiểm tra. Học sinh hoàn thành và gửi báo cáo để cộng sao & chuỗi ngày học.
-            </p>
-          </div>
+    <div className="space-y-5">
+      {/* Header + Bộ chuyển đổi chế độ Lịch học tập / Danh sách nhiệm vụ */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">
+            Lịch &amp; Nhiệm vụ học tập
+          </h1>
+          <p className="text-xs text-slate-500">
+            Theo dõi từ mới đến hạn theo đường cong quên lãng, lên lịch bài học &amp; Flashcard vào từng ngày cụ thể.
+          </p>
+        </div>
 
-          {isInstructorOrOwner && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-700 dark:bg-slate-800/80">
             <button
               type="button"
-              onClick={() => setShowTaskModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs hover:bg-brand-700"
+              onClick={() => handleSwitchTab('calendar')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                pageTab === 'calendar'
+                  ? 'bg-white text-brand-700 shadow-2xs dark:bg-slate-900 dark:text-brand-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Lịch học tập
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchTab('list')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                pageTab === 'list'
+                  ? 'bg-white text-brand-700 shadow-2xs dark:bg-slate-900 dark:text-brand-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Danh sách ({assignments.length})
+            </button>
+          </div>
+
+          {isInstructorOrOwner && pageTab === 'list' && (
+            <button
+              type="button"
+              onClick={() =>
+                setScheduleModalState({
+                  open: true,
+                  dateStr: today,
+                  tab: 'lesson',
+                  cardKeys: [],
+                })
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-xs hover:bg-brand-700"
             >
               <Plus className="h-4 w-4" />
-              Giao nhiệm vụ mới
+              Lên lịch / Giao nhiệm vụ
             </button>
           )}
         </div>
+      </div>
 
-        {assignments.length === 0 ? (
-          <EmptyState
-            icon={<Star className="h-6 w-6" />}
-            title="Chưa có nhiệm vụ nào"
-            description="Người hướng dẫn có thể giao bài tập ngắn theo buổi học để học sinh rèn luyện."
-          />
-        ) : (
-          <div className="space-y-4">
-            {assignments.map((task) => {
-              const taskRecords = records.filter(
-                (r) => r.assignmentId === task.id
-              );
-              const myRecord = taskRecords.find(
-                (r) => r.studentUid === user.uid
-              );
+      {/* CHẾ ĐỘ 1: LỊCH HỌC TẬP (Calendar View) */}
+      {pageTab === 'calendar' ? (
+        <StudyCalendarView
+          todayStr={today}
+          initialDate={validInitialDate}
+          viewerRole={role}
+          viewerUid={user.uid}
+          isInstructorOrOwner={isInstructorOrOwner}
+          students={students}
+          selectedStudentUid={selectedStudentUid}
+          onSelectStudentUid={(uid) => void handleSelectStudent(uid)}
+          loadingStudentSrs={loadingStudentSrs}
+          assignments={assignments}
+          records={records}
+          lessons={lessons}
+          srsStates={activeSrsStates}
+          exceptions={exceptions}
+          schedules={schedules}
+          onOpenScheduleModal={({ dateStr, tab = 'lesson', cardKeys = [] }) =>
+            setScheduleModalState({
+              open: true,
+              dateStr,
+              tab,
+              cardKeys,
+            })
+          }
+          onRescheduleAssignment={handleRescheduleAssignment}
+          onDeleteAssignment={handleDeleteTask}
+          onOpenFlashcardTask={(task) => setActiveFlashcardTask(task)}
+          onOpenQuizTask={(task) => setActiveQuizTask(task)}
+          onPracticeSrsCards={handleOpenPracticeSrsCards}
+          onRescheduleSrsCards={handleRescheduleSrsCards}
+          onToggleDayOff={handleToggleDayOff}
+        />
+      ) : (
+        /* CHẾ ĐỘ 2: DANH SÁCH NHIỆM VỤ & BÀI TẬP (giữ đầy đủ tính năng cũ + đổi ngày nhanh) */
+        <section className="space-y-4">
+          {assignments.length === 0 ? (
+            <EmptyState
+              icon={<Star className="h-6 w-6" />}
+              title="Chưa có nhiệm vụ nào"
+              description="Người hướng dẫn có thể lên lịch bài học, bộ thẻ Flashcard hoặc bài tập ngắn theo từng ngày cụ thể."
+            />
+          ) : (
+            <div className="space-y-4">
+              {assignments.map((task) => {
+                const taskRecords = records.filter(
+                  (r) => r.assignmentId === task.id
+                );
+                const myRecord = taskRecords.find(
+                  (r) => r.studentUid === user.uid
+                );
+                const isEditingDate = editingDateTaskId === task.id;
 
-              return (
-                <div
-                  key={task.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {task.taskType === 'flashcard' && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-brand-100 px-2.5 py-0.5 text-xs font-extrabold text-brand-900 dark:bg-brand-950 dark:text-brand-300">
-                            <Layers className="h-3.5 w-3.5" />
-                            Thẻ Flashcard ({task.flashcards?.length || 0} thẻ)
-                          </span>
-                        )}
-                        {task.taskType === 'quiz' && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2.5 py-0.5 text-xs font-extrabold text-violet-900 dark:bg-violet-950 dark:text-violet-300">
-                            <ClipboardCheck className="h-3.5 w-3.5" />
-                            Bài kiểm tra ({task.quizQuestions?.length || 0} câu)
-                          </span>
-                        )}
-                        {task.subject && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                            <BookOpen className="h-3 w-3 text-slate-500" />
-                            {task.subject}
-                            {task.unitTitle ? ` • ${task.unitTitle}` : ''}
-                          </span>
-                        )}
-                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
-                          <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                          Thưởng {task.starsReward} sao
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          Hạn: {formatVietnameseDate(task.dueDate, false)}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          • Giao cho:{' '}
-                          {task.assignedStudentUids.includes('ALL')
-                            ? 'Cả lớp'
-                            : `${task.assignedStudentUids.length} học sinh`}
-                        </span>
-                      </div>
-
-                      <h3 className="mt-2 text-base font-extrabold text-slate-900 dark:text-white">
-                        {task.title}
-                      </h3>
-                      {task.description && (
-                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                          {task.description}
-                        </p>
-                      )}
-
-                      {task.taskType === 'flashcard' &&
-                        (task.flashcards?.length || 0) > 0 && (
-                          <div className="mt-2">
-                            <button
-                              type="button"
-                              onClick={() => setActiveFlashcardTask(task)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-brand-700"
-                            >
+                return (
+                  <div
+                    key={task.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {task.taskType === 'flashcard' && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-brand-100 px-2.5 py-0.5 text-xs font-extrabold text-brand-900 dark:bg-brand-950 dark:text-brand-300">
                               <Layers className="h-3.5 w-3.5" />
-                              Vào học bộ Flashcard ({task.flashcards?.length} thẻ)
-                            </button>
-                          </div>
+                              Thẻ Flashcard ({task.flashcards?.length || 0} thẻ)
+                            </span>
+                          )}
+                          {task.taskType === 'quiz' && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2.5 py-0.5 text-xs font-extrabold text-violet-900 dark:bg-violet-950 dark:text-violet-300">
+                              <ClipboardCheck className="h-3.5 w-3.5" />
+                              Bài kiểm tra ({task.quizQuestions?.length || 0} câu)
+                            </span>
+                          )}
+                          {task.subject && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              <BookOpen className="h-3 w-3 text-slate-500" />
+                              {task.subject}
+                              {task.unitTitle ? ` • ${task.unitTitle}` : ''}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                            <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                            Thưởng {task.starsReward} sao
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            Ngày: {formatVietnameseDate(task.dueDate, false)}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            • Giao cho:{' '}
+                            {task.assignedStudentUids.includes('ALL')
+                              ? 'Cả lớp'
+                              : `${task.assignedStudentUids.length} học sinh`}
+                          </span>
+                        </div>
+
+                        <h3 className="mt-2 text-base font-extrabold text-slate-900 dark:text-white">
+                          {task.title}
+                        </h3>
+                        {task.description && (
+                          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                            {task.description}
+                          </p>
                         )}
-                      {task.taskType === 'quiz' &&
-                        (task.quizQuestions?.length || 0) > 0 && (
-                          <div className="mt-2">
+
+                        {isInstructorOrOwner && isEditingDate && (
+                          <div className="mt-2.5 inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800">
+                            <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                              Đổi sang ngày:
+                            </span>
+                            <input
+                              type="date"
+                              value={editingDateDraft}
+                              onChange={(e) => setEditingDateDraft(e.target.value)}
+                              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-900"
+                            />
                             <button
                               type="button"
-                              onClick={() => setActiveQuizTask(task)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
+                              onClick={async () => {
+                                if (!editingDateDraft) return;
+                                await handleRescheduleAssignment(
+                                  task.id,
+                                  editingDateDraft
+                                );
+                                setEditingDateTaskId(null);
+                              }}
+                              className="rounded-lg bg-brand-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-brand-700"
                             >
-                              <ClipboardCheck className="h-3.5 w-3.5" />
-                              Làm bài trắc nghiệm ({task.quizQuestions?.length} câu)
+                              Lưu
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingDateTaskId(null)}
+                              className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-white"
+                            >
+                              Hủy
                             </button>
                           </div>
                         )}
-                    </div>
 
-                    {isInstructorOrOwner && (
-                      <div className="flex items-center gap-1">
-                        {task.taskType === 'quiz' && (
-                          <Link
-                            to={`/app/classes/${studyClass.id}/lessons`}
-                            className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-xs font-bold text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:bg-slate-900 dark:text-violet-300 shadow-2xs"
-                            title="Chỉnh sửa câu hỏi, đáp án đề thi trong Thư viện"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            Sửa đề thi
-                          </Link>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteTask(task.id)}
-                          aria-label={`Xóa nhiệm vụ ${task.title}`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Khu vực nộp bài cho Học sinh */}
-                  {isStudent && (
-                    <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-800">
-                      {myRecord?.instructorStatus === 'confirmed' ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-                          <span className="inline-flex items-center gap-1.5">
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                            Đã được xác nhận hoàn thành (+{myRecord.starsAwarded} sao)
-                          </span>
-                          {myRecord.instructorComment && (
-                            <span>Nhận xét: “{myRecord.instructorComment}”</span>
+                        {task.taskType === 'flashcard' &&
+                          (task.flashcards?.length || 0) > 0 && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                onClick={() => setActiveFlashcardTask(task)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-brand-700"
+                              >
+                                <Layers className="h-3.5 w-3.5" />
+                                Vào học bộ Flashcard ({task.flashcards?.length} thẻ)
+                              </button>
+                            </div>
                           )}
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                          <input
-                            type="text"
-                            aria-label="Ghi chú hoàn thành của em"
-                            value={
-                              studentNotes[task.id] ?? myRecord?.studentNote ?? ''
-                            }
-                            onChange={(e) =>
-                              setStudentNotes((prev) => ({
-                                ...prev,
-                                [task.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Nhập ghi chú kết quả làm bài của em..."
-                            className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm dark:border-slate-700 dark:bg-slate-800"
-                          />
+                        {task.taskType === 'quiz' &&
+                          (task.quizQuestions?.length || 0) > 0 && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                onClick={() => setActiveQuizTask(task)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
+                              >
+                                <ClipboardCheck className="h-3.5 w-3.5" />
+                                Làm bài trắc nghiệm ({task.quizQuestions?.length} câu)
+                              </button>
+                            </div>
+                          )}
+                      </div>
+
+                      {isInstructorOrOwner && (
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            disabled={submittingId === task.id}
-                            onClick={() => void handleStudentSubmit(task)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-50"
+                            onClick={() => {
+                              if (isEditingDate) {
+                                setEditingDateTaskId(null);
+                              } else {
+                                setEditingDateTaskId(task.id);
+                                setEditingDateDraft(task.dueDate);
+                              }
+                            }}
+                            title="Đổi ngày thực hiện"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                           >
-                            <Send className="h-3.5 w-3.5" />
-                            {myRecord?.studentStatus === 'submitted'
-                              ? 'Cập nhật báo cáo (Đang chờ duyệt)'
-                              : 'Đánh dấu đã làm xong'}
+                            <CalendarClock className="h-3.5 w-3.5" />
+                            Đổi ngày
+                          </button>
+                          {task.taskType === 'quiz' && (
+                            <Link
+                              to={`/app/classes/${studyClass.id}/lessons`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-xs font-bold text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:bg-slate-900 dark:text-violet-300 shadow-2xs"
+                              title="Chỉnh sửa câu hỏi, đáp án đề thi trong Thư viện"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Sửa đề thi
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTask(task.id)}
+                            aria-label={`Xóa nhiệm vụ ${task.title}`}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
                       )}
                     </div>
-                  )}
 
-                  {/* Khu vực theo dõi & xác nhận theo từng học sinh cho Instructor/Owner */}
-                  {isInstructorOrOwner && (
-                    <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
-                      <div className="text-xs font-bold text-slate-500 mb-2">
-                        Tiến độ theo học sinh:
+                    {/* Khu vực nộp bài cho Học sinh */}
+                    {isStudent && (
+                      <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+                        {myRecord?.instructorStatus === 'confirmed' ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              Đã được xác nhận hoàn thành (+{myRecord.starsAwarded} sao)
+                            </span>
+                            {myRecord.instructorComment && (
+                              <span>Nhận xét: “{myRecord.instructorComment}”</span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                            <input
+                              type="text"
+                              aria-label="Ghi chú hoàn thành của em"
+                              value={
+                                studentNotes[task.id] ?? myRecord?.studentNote ?? ''
+                              }
+                              onChange={(e) =>
+                                setStudentNotes((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Nhập ghi chú kết quả làm bài của em..."
+                              className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm dark:border-slate-700 dark:bg-slate-800"
+                            />
+                            <button
+                              type="button"
+                              disabled={submittingId === task.id}
+                              onClick={() => void handleStudentSubmit(task)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-50"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              {myRecord?.studentStatus === 'submitted'
+                                ? 'Cập nhật báo cáo (Đang chờ duyệt)'
+                                : 'Đánh dấu đã làm xong'}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {students
-                          .filter(
-                            (st) =>
-                              task.assignedStudentUids.includes('ALL') ||
-                              task.assignedStudentUids.includes(st.uid)
-                          )
-                          .map((st) => {
-                            const rec = taskRecords.find(
-                              (r) => r.studentUid === st.uid
-                            );
-                            const confirmed =
-                              rec?.instructorStatus === 'confirmed';
-                            const submitted = rec?.studentStatus === 'submitted';
+                    )}
 
-                            return (
-                              <div
-                                key={st.uid}
-                                className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 text-xs transition ${
-                                  confirmed
-                                    ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-                                    : submitted
-                                    ? 'border-amber-200 bg-amber-50/40 dark:border-amber-900/50 dark:bg-amber-950/20'
-                                    : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <UserAvatar
-                                    name={st.displayName}
-                                    avatarUrl={
-                                      st.avatarUrl ||
-                                      (st.uid === user.uid ? user.photoURL : '')
-                                    }
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="font-bold text-slate-900 dark:text-white truncate">
-                                      {st.displayName}
-                                    </div>
-                                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
-                                      {confirmed ? (
-                                        <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
-                                          <CheckCircle2 className="h-3 w-3" />
-                                          Đã xác nhận (+{rec?.starsAwarded} sao)
-                                          {typeof rec?.quizScore === 'number' &&
-                                            typeof rec?.quizTotal === 'number' && (
-                                              <span className="text-violet-600 dark:text-violet-400">
-                                                • Điểm: {rec.quizScore}/{rec.quizTotal}
-                                              </span>
-                                            )}
-                                        </span>
-                                      ) : submitted ? (
-                                        <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-400">
-                                          <Clock className="h-3 w-3" />
-                                          Đã nộp (Chờ duyệt)
-                                          {typeof rec?.quizScore === 'number' &&
-                                            typeof rec?.quizTotal === 'number' && (
-                                              <span>
-                                                • {rec.quizScore}/{rec.quizTotal} câu đúng
-                                              </span>
-                                            )}
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-400 font-medium">
-                                          Chưa nộp bài
-                                        </span>
-                                      )}
+                    {/* Khu vực theo dõi & xác nhận theo từng học sinh cho Instructor/Owner */}
+                    {isInstructorOrOwner && (
+                      <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+                        <div className="text-xs font-bold text-slate-500 mb-2">
+                          Tiến độ theo học sinh:
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {students
+                            .filter(
+                              (st) =>
+                                task.assignedStudentUids.includes('ALL') ||
+                                task.assignedStudentUids.includes(st.uid)
+                            )
+                            .map((st) => {
+                              const rec = taskRecords.find(
+                                (r) => r.studentUid === st.uid
+                              );
+                              const confirmed =
+                                rec?.instructorStatus === 'confirmed';
+                              const submitted = rec?.studentStatus === 'submitted';
+
+                              return (
+                                <div
+                                  key={st.uid}
+                                  className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 text-xs transition ${
+                                    confirmed
+                                      ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                                      : submitted
+                                      ? 'border-amber-200 bg-amber-50/40 dark:border-amber-900/50 dark:bg-amber-950/20'
+                                      : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <UserAvatar
+                                      name={st.displayName}
+                                      avatarUrl={
+                                        st.avatarUrl ||
+                                        (st.uid === user.uid ? user.photoURL : '')
+                                      }
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-slate-900 dark:text-white truncate">
+                                        {st.displayName}
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                        {confirmed ? (
+                                          <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                            <CheckCircle2 className="h-3 w-3" />
+                                            Đã xác nhận (+{rec?.starsAwarded} sao)
+                                            {typeof rec?.quizScore === 'number' &&
+                                              typeof rec?.quizTotal === 'number' && (
+                                                <span className="text-violet-600 dark:text-violet-400">
+                                                  • Điểm: {rec.quizScore}/{rec.quizTotal}
+                                                </span>
+                                              )}
+                                          </span>
+                                        ) : submitted ? (
+                                          <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-400">
+                                            <Clock className="h-3 w-3" />
+                                            Đã nộp (Chờ duyệt)
+                                            {typeof rec?.quizScore === 'number' &&
+                                              typeof rec?.quizTotal === 'number' && (
+                                                <span>
+                                                  • {rec.quizScore}/{rec.quizTotal} câu đúng
+                                                </span>
+                                              )}
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-400 font-medium">
+                                            Chưa nộp bài
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
                                   </div>
-                                </div>
 
-                                {/* Nút thao tác theo trạng thái nộp */}
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {/* Cho phép xem bài làm nếu học sinh đã nộp hoặc đã được xác nhận */}
-                                  {rec && (submitted || confirmed) && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setViewingRecord(rec);
-                                        setViewingTask(task);
-                                        setViewingStudent(st);
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition"
-                                      title="Xem chi tiết bài làm, câu hỏi, điểm số hoặc bộ thẻ Flashcard"
-                                    >
-                                      <Eye className="h-3 w-3" />
-                                      <span>Xem bài</span>
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {rec && (submitted || confirmed) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setViewingRecord(rec);
+                                          setViewingTask(task);
+                                          setViewingStudent(st);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition"
+                                        title="Xem chi tiết bài làm, câu hỏi, điểm số hoặc bộ thẻ Flashcard"
+                                      >
+                                        <Eye className="h-3 w-3" />
+                                        <span>Xem bài</span>
+                                      </button>
+                                    )}
 
-                                  {/* CHỈ cho phép giáo viên xác nhận & tặng sao KHI HỌC SINH ĐÃ NỘP BÀI (chống tặng sao khống) */}
-                                  {submitted && !confirmed && rec && (
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        submittingId === `${task.id}_${st.uid}`
-                                      }
-                                      onClick={() =>
-                                        void handleQuickConfirmTask(task, st, rec)
-                                      }
-                                      className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-brand-700 transition shadow-2xs disabled:opacity-50"
-                                      title="Xác nhận hoàn thành và tặng sao cho học sinh"
-                                    >
-                                      <Star className="h-3 w-3 fill-amber-300 text-amber-300" />
-                                      <span>
-                                        {submittingId === `${task.id}_${st.uid}`
-                                          ? 'Đang lưu...'
-                                          : `Xác nhận +${task.starsReward} sao`}
-                                      </span>
-                                    </button>
-                                  )}
+                                    {submitted && !confirmed && rec && (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          submittingId === `${task.id}_${st.uid}`
+                                        }
+                                        onClick={() =>
+                                          void handleQuickConfirmTask(task, st, rec)
+                                        }
+                                        className="inline-flex items-center gap-1 shrink-0 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-brand-700 transition shadow-2xs disabled:opacity-50"
+                                        title="Xác nhận hoàn thành và tặng sao cho học sinh"
+                                      >
+                                        <Star className="h-3 w-3 fill-amber-300 text-amber-300" />
+                                        <span>
+                                          {submittingId === `${task.id}_${st.uid}`
+                                            ? 'Đang lưu...'
+                                            : `Xác nhận +${task.starsReward} sao`}
+                                        </span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Modal giao nhiệm vụ mới */}
-      {isInstructorOrOwner && showTaskModal && (
-        <ModalDialog
-          open={showTaskModal}
-          onClose={() => setShowTaskModal(false)}
-          closedBy="closerequest"
-          ariaLabel="Giao nhiệm vụ mới"
-          className="max-w-lg"
-        >
-          <div className="w-full rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
-              <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                Giao nhiệm vụ mới
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowTaskModal(false)}
-                className="rounded-xl p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-
-            <form
-              onSubmit={(e) => void handleCreateTask(e)}
-              className="mt-4 space-y-4"
-            >
-              {taskError && (
-                <div className="rounded-xl bg-rose-50 p-3 text-xs font-bold text-rose-800">
-                  {taskError}
-                </div>
-              )}
-
-              {/* Gắn bài học từ Thư viện */}
-              {lessons.length > 0 && (
-                <div>
-                  <label
-                    htmlFor="tsk-lesson"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-300"
-                  >
-                    Chọn bài học từ Thư viện (Tùy chọn)
-                  </label>
-                  <select
-                    id="tsk-lesson"
-                    value={taskLessonId}
-                    onChange={(e) => {
-                      const lid = e.target.value;
-                      setTaskLessonId(lid);
-                      const chosen = lessons.find((l) => l.id === lid);
-                      if (chosen) {
-                        if (!taskTitle) setTaskTitle(`Học bài: ${chosen.title}`);
-                        if (!taskDesc && chosen.goal) setTaskDesc(chosen.goal);
-                      }
-                    }}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                  >
-                    <option value="">Nhiệm vụ tự do (không gắn bài học)</option>
-                    {lessons.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        [{l.subject}] {l.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="tsk-title"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300"
-                >
-                  Tiêu đề nhiệm vụ *
-                </label>
-                <input
-                  id="tsk-title"
-                  type="text"
-                  required
-                  value={taskTitle}
-                  onChange={(e) => setTaskTitle(e.target.value)}
-                  placeholder="VD: Làm 5 bài toán nhân trang 42"
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="tsk-desc"
-                  className="block text-xs font-bold text-slate-700 dark:text-slate-300"
-                >
-                  Mô tả / Hướng dẫn làm bài
-                </label>
-                <textarea
-                  id="tsk-desc"
-                  rows={2}
-                  value={taskDesc}
-                  onChange={(e) => setTaskDesc(e.target.value)}
-                  placeholder="Viết rõ yêu cầu để học sinh dễ thực hiện..."
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="tsk-due"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-300"
-                  >
-                    Hạn hoàn thành
-                  </label>
-                  <input
-                    id="tsk-due"
-                    type="date"
-                    required
-                    value={taskDueDate}
-                    onChange={(e) => setTaskDueDate(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="tsk-stars"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-300"
-                  >
-                    Sao thưởng (1-10)
-                  </label>
-                  <input
-                    id="tsk-stars"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={10}
-                    value={taskStars}
-                    onChange={(e) => setTaskStars(Number(e.target.value))}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <span className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Giao cho học sinh
-                </span>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => toggleStudentTarget('ALL')}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
-                      taskAssignedUids.includes('ALL')
-                        ? 'bg-brand-600 text-white'
-                        : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    Tất cả học sinh trong lớp
-                  </button>
-                  {students.map((st) => (
-                    <button
-                      key={st.uid}
-                      type="button"
-                      onClick={() => toggleStudentTarget(st.uid)}
-                      className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
-                        taskAssignedUids.includes(st.uid)
-                          ? 'bg-brand-600 text-white'
-                          : 'border border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
-                    >
-                      {st.displayName}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowTaskModal(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-brand-600 px-5 py-2 text-xs font-bold text-white hover:bg-brand-700"
-                >
-                  Giao nhiệm vụ
-                </button>
-              </div>
-            </form>
-          </div>
-        </ModalDialog>
+          )}
+        </section>
       )}
 
-      {/* Modal luyện tập Flashcard được giao */}
+      {/* Modal Lên lịch học tập & Flashcard cho một ngày cụ thể */}
+      {isInstructorOrOwner && scheduleModalState.open && (
+        <ScheduleStudyModal
+          key={`${scheduleModalState.dateStr}-${scheduleModalState.tab}-${scheduleModalState.cardKeys.length}`}
+          open={scheduleModalState.open}
+          initialDate={scheduleModalState.dateStr || today}
+          initialTab={scheduleModalState.tab}
+          initialSelectedCardKeys={scheduleModalState.cardKeys}
+          todayStr={today}
+          lessons={lessons}
+          students={students}
+          srsStates={activeSrsStates}
+          defaultStudentUid={null}
+          onClose={() =>
+            setScheduleModalState((prev) => ({ ...prev, open: false }))
+          }
+          onSubmit={handleCreateScheduledTask}
+        />
+      )}
+
+      {/* Modal luyện tập Flashcard được giao (Assignment) */}
       {activeFlashcardTask && activeFlashcardTask.flashcards && (
         <FlashcardStudyModal
           title={activeFlashcardTask.title}
-          cards={activeFlashcardTask.flashcards.map((kw) => ({
-            lessonId: activeFlashcardTask.lessonId || activeFlashcardTask.id,
-            subject: activeFlashcardTask.subject || 'Giáo trình',
-            unitTitle: activeFlashcardTask.unitTitle || 'Chung',
-            keyword: kw,
-            ttsLang:
-              kw.ttsLang !== undefined
-                ? kw.ttsLang
-                : inferDefaultTtsLang(
-                    activeFlashcardTask.subject || '',
-                    activeFlashcardTask.ttsLang
-                  ),
-          }))}
-          srsStates={srsStates}
+          cards={activeFlashcardTask.flashcards.map((kw) => {
+            const meta = resolveAssignmentCardMeta(kw, activeFlashcardTask);
+            return {
+              lessonId: meta.lessonId,
+              subject: meta.subject,
+              unitTitle: meta.unitTitle,
+              keyword: kw,
+              ttsLang: meta.ttsLang,
+            };
+          })}
+          srsStates={activeSrsStates}
           todayStr={today}
           onClose={() => setActiveFlashcardTask(null)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             const currentTask = activeFlashcardTask;
             setActiveFlashcardTask(null);
-            await saveStudentSrsStates({
+            const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
+            const targetName = isStudent
+              ? user.displayName
+              : students.find((s) => s.uid === targetUid)?.displayName ||
+                user.displayName;
+            const merged = await saveStudentSrsStates({
               classId: studyClass.id,
-              studentUid: user.uid,
-              studentName: user.displayName,
+              studentUid: targetUid,
+              studentName: targetName,
               todayDateStr: today,
               srsStates: updatedSrsPatch,
             });
-            await submitStudentCompletion({
+            setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
+            if (isStudent) {
+              await submitStudentCompletion({
+                classId: studyClass.id,
+                studentUid: user.uid,
+                studentName: user.displayName,
+                type: 'assignment',
+                assignmentId: currentTask.id,
+                sessionId: currentTask.sessionId,
+                title: currentTask.title,
+                date: today,
+                studentNote: summaryNote,
+                srsStates: updatedSrsPatch,
+              });
+            }
+            await loadAll();
+          }}
+        />
+      )}
+
+      {/* Modal ôn tập tự do bộ từ SRS đến hạn / ôn sớm từ Lịch */}
+      {activeSrsPractice && (
+        <FlashcardStudyModal
+          title={activeSrsPractice.title}
+          cards={activeSrsPractice.cards}
+          srsStates={activeSrsStates}
+          todayStr={today}
+          onClose={() => setActiveSrsPractice(null)}
+          onSaveProgress={async ({ updatedSrsPatch }) => {
+            setActiveSrsPractice(null);
+            const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
+            const targetName = isStudent
+              ? user.displayName
+              : students.find((s) => s.uid === targetUid)?.displayName ||
+                user.displayName;
+            const merged = await saveStudentSrsStates({
               classId: studyClass.id,
-              studentUid: user.uid,
-              studentName: user.displayName,
-              type: 'assignment',
-              assignmentId: currentTask.id,
-              sessionId: currentTask.sessionId,
-              title: currentTask.title,
-              date: today,
-              studentNote: summaryNote,
+              studentUid: targetUid,
+              studentName: targetName,
+              todayDateStr: today,
               srsStates: updatedSrsPatch,
             });
-            await loadAll();
+            setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
           }}
         />
       )}
@@ -820,7 +974,7 @@ export function SessionsAndTasksPage() {
           ttsLang={activeQuizTask.ttsLang}
           questions={activeQuizTask.quizQuestions}
           lessons={lessons}
-          srsStates={srsStates}
+          srsStates={activeSrsStates}
           todayStr={today}
           onClose={() => setActiveQuizTask(null)}
           onSubmitQuizResult={async ({
@@ -831,29 +985,37 @@ export function SessionsAndTasksPage() {
           }) => {
             const currentTask = activeQuizTask;
             setActiveQuizTask(null);
+            const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
+            const targetName = isStudent
+              ? user.displayName
+              : students.find((s) => s.uid === targetUid)?.displayName ||
+                user.displayName;
             if (Object.keys(updatedSrsPatch).length > 0) {
-              await saveStudentSrsStates({
+              const merged = await saveStudentSrsStates({
                 classId: studyClass.id,
-                studentUid: user.uid,
-                studentName: user.displayName,
+                studentUid: targetUid,
+                studentName: targetName,
                 todayDateStr: today,
                 srsStates: updatedSrsPatch,
               });
+              setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
             }
-            await submitStudentCompletion({
-              classId: studyClass.id,
-              studentUid: user.uid,
-              studentName: user.displayName,
-              type: 'assignment',
-              assignmentId: currentTask.id,
-              sessionId: currentTask.sessionId,
-              title: currentTask.title,
-              date: today,
-              studentNote,
-              quizScore: score,
-              quizTotal: total,
-              srsStates: updatedSrsPatch,
-            });
+            if (isStudent) {
+              await submitStudentCompletion({
+                classId: studyClass.id,
+                studentUid: user.uid,
+                studentName: user.displayName,
+                type: 'assignment',
+                assignmentId: currentTask.id,
+                sessionId: currentTask.sessionId,
+                title: currentTask.title,
+                date: today,
+                studentNote,
+                quizScore: score,
+                quizTotal: total,
+                srsStates: updatedSrsPatch,
+              });
+            }
             await loadAll();
           }}
         />
@@ -905,4 +1067,3 @@ export function SessionsAndTasksPage() {
     </div>
   );
 }
-

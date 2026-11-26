@@ -51,7 +51,12 @@ import {
 import { validateLessonInput } from '@/lib/validation';
 import { ModalDialog } from '@/components/ui/ModalPortal';
 import { showAlertDialog } from '@/lib/alertDialog';
-import { addDaysToDateStr, formatDateInTimezone } from '@/lib/date';
+import {
+  addDaysToDateStr,
+  formatDateInTimezone,
+  formatVietnameseDate,
+} from '@/lib/date';
+import { AssignToDatePopover } from '@/components/study/AssignToDatePopover';
 import {
   buildCurriculumSrsOverview,
   buildCurriculumSummaries,
@@ -314,7 +319,10 @@ export function LessonsPage() {
     ? formatDateInTimezone(new Date(), studyClass.timezone)
     : '2026-11-08';
 
-  const handleAddLessonToToday = async (targetLesson: Lesson) => {
+  const handleAddLessonToDate = async (
+    targetLesson: Lesson,
+    targetDate: string = todayStr
+  ) => {
     if (!studyClass || !user) return;
     setAddingLessonId(targetLesson.id);
     try {
@@ -326,19 +334,30 @@ export function LessonsPage() {
         description:
           targetLesson.goal ||
           `Học và luyện tập từ vựng bài "${targetLesson.title}" (${targetLesson.subject}).`,
-        dueDate: todayStr,
+        dueDate: targetDate,
         assignedStudentUids: ['ALL'],
         starsReward: 2,
         taskType: targetLesson.keywords.length > 0 ? 'flashcard' : 'standard',
         subject: targetLesson.subject,
         unitTitle: targetLesson.unitTitle || '',
         ttsLang: lang,
-        flashcards: targetLesson.keywords,
+        flashcards: targetLesson.keywords.map((kw) => ({
+          ...kw,
+          sourceLessonId: targetLesson.id,
+          sourceSubject: targetLesson.subject,
+          sourceUnitTitle: targetLesson.unitTitle || 'Chung',
+        })),
       });
       setAssignments((prev) => [
         ...prev.filter((a) => a.id !== newAsg.id),
         newAsg,
       ]);
+      setQuizSuccessMessage(
+        targetDate === todayStr
+          ? `Đã thêm bài "${targetLesson.title}" vào Hôm nay học gì!`
+          : `Đã lên lịch bài "${targetLesson.title}" vào ${formatVietnameseDate(targetDate)}!`
+      );
+      setTimeout(() => setQuizSuccessMessage(null), 4000);
     } finally {
       setAddingLessonId(null);
     }
@@ -604,7 +623,10 @@ export function LessonsPage() {
     setShowQuizAiModal(true);
   };
 
-  const handleAddQuizToToday = async (targetQuiz: Assignment) => {
+  const handleAddQuizToDate = async (
+    targetQuiz: Assignment,
+    targetDate: string = todayStr
+  ) => {
     if (!studyClass || !user) return;
     setAddingQuizTodayId(targetQuiz.id);
     try {
@@ -614,7 +636,7 @@ export function LessonsPage() {
         lessonId: targetQuiz.lessonId,
         title: targetQuiz.title,
         description: targetQuiz.description,
-        dueDate: todayStr,
+        dueDate: targetDate,
         assignedStudentUids: targetQuiz.assignedStudentUids || ['ALL'],
         starsReward: targetQuiz.starsReward || 5,
         taskType: 'quiz',
@@ -627,12 +649,14 @@ export function LessonsPage() {
         prev.map((a) => (a.id === updated.id ? updated : a))
       );
       setQuizSuccessMessage(
-        `Đã thêm bài kiểm tra "${targetQuiz.title}" vào Hôm nay học gì cho học sinh!`
+        targetDate === todayStr
+          ? `Đã thêm bài kiểm tra "${targetQuiz.title}" vào Hôm nay học gì cho học sinh!`
+          : `Đã lên lịch bài kiểm tra "${targetQuiz.title}" vào ${formatVietnameseDate(targetDate)}!`
       );
       setTimeout(() => setQuizSuccessMessage(null), 4000);
     } catch (err: unknown) {
       showAlertDialog(
-        err instanceof Error ? err.message : 'Không thể giao đề thi hôm nay.'
+        err instanceof Error ? err.message : 'Không thể lên lịch đề thi.'
       );
     } finally {
       setAddingQuizTodayId(null);
@@ -1396,23 +1420,19 @@ export function LessonsPage() {
                               Sửa đề thi
                             </button>
 
-                            {isQuizAddedToToday ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[11px] font-bold text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-                                <Check className="h-3 w-3" /> Đã thêm hôm nay
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={addingQuizTodayId === unitQuiz.id}
-                                onClick={() => void handleAddQuizToToday(unitQuiz)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-white px-2.5 py-0.5 text-[11px] font-bold text-brand-700 hover:bg-brand-50 active:scale-95 disabled:opacity-50 dark:border-brand-700 dark:bg-slate-900 dark:text-brand-300 dark:hover:bg-brand-950/50 transition"
-                              >
-                                <Plus className="h-3 w-3" />
-                                {addingQuizTodayId === unitQuiz.id
-                                  ? 'Đang thêm...'
-                                  : 'Thêm vào hôm nay'}
-                              </button>
-                            )}
+                            <AssignToDatePopover
+                              todayStr={todayStr}
+                              isAddedToToday={isQuizAddedToToday}
+                              scheduledFutureDates={
+                                unitQuiz.dueDate > todayStr
+                                  ? [unitQuiz.dueDate]
+                                  : []
+                              }
+                              busy={addingQuizTodayId === unitQuiz.id}
+                              onAssignToDate={(targetDate) =>
+                                handleAddQuizToDate(unitQuiz, targetDate)
+                              }
+                            />
 
                             <button
                               type="button"
@@ -1586,23 +1606,21 @@ export function LessonsPage() {
                             )}
 
                             {isInstructorOrOwner && (
-                              isAddedToToday ? (
-                                <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[11px] font-bold text-cyan-800 dark:border-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
-                                  <Check className="h-3 w-3" /> Đã thêm hôm nay
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={addingLessonId === lesson.id}
-                                  onClick={() => void handleAddLessonToToday(lesson)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-white px-2 py-0.5 text-[11px] font-bold text-brand-700 hover:bg-brand-50 active:scale-95 disabled:opacity-50 dark:border-brand-800 dark:bg-slate-900 dark:text-brand-300 transition"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  {addingLessonId === lesson.id
-                                    ? 'Đang thêm...'
-                                    : 'Thêm vào hôm nay'}
-                                </button>
-                              )
+                              <AssignToDatePopover
+                                todayStr={todayStr}
+                                isAddedToToday={isAddedToToday}
+                                scheduledFutureDates={assignments
+                                  .filter(
+                                    (a) =>
+                                      a.lessonId === lesson.id &&
+                                      a.dueDate > todayStr
+                                  )
+                                  .map((a) => a.dueDate)}
+                                busy={addingLessonId === lesson.id}
+                                onAssignToDate={(targetDate) =>
+                                  handleAddLessonToDate(lesson, targetDate)
+                                }
+                              />
                             )}
 
                             {lesson.resourceUrl && (

@@ -110,3 +110,61 @@ export function formatVietnameseDate(dateStr: string, includeWeekday = true): st
   return `${DAY_OF_WEEK_LABELS[dow]}, ${formatted}`;
 }
 
+/**
+ * Định dạng ngày/tháng ngắn gọn từ YYYY-MM-DD, ví dụ: "26/11".
+ */
+export function formatShortDayMonth(dateStr: string): string {
+  if (!isValidDateString(dateStr)) return dateStr;
+  const [, m, d] = dateStr.split('-');
+  return `${d}/${m}`;
+}
+
+/**
+ * Định dạng tiêu đề tháng/năm tiếng Việt, ví dụ: "Tháng 11, 2026".
+ * @param year Năm dương lịch (VD: 2026)
+ * @param monthIndex0 Chỉ số tháng 0..11 (0 = Tháng 1, 11 = Tháng 12)
+ */
+export function formatMonthYearVi(year: number, monthIndex0: number): string {
+  return `Tháng ${monthIndex0 + 1}, ${year}`;
+}
+
+/**
+ * Trả về khoảng ngày đầu/cuối và số ngày trong một tháng dương lịch (tính theo UTC tránh lệch múi giờ).
+ */
+export function getMonthRange(
+  year: number,
+  monthIndex0: number
+): { firstDayStr: string; lastDayStr: string; daysInMonth: number } {
+  const firstUtc = new Date(Date.UTC(year, monthIndex0, 1));
+  const lastUtc = new Date(Date.UTC(year, monthIndex0 + 1, 0));
+  const y = firstUtc.getUTCFullYear();
+  const m = String(firstUtc.getUTCMonth() + 1).padStart(2, '0');
+  const daysInMonth = lastUtc.getUTCDate();
+  return {
+    firstDayStr: `${y}-${m}-01`,
+    lastDayStr: `${y}-${m}-${String(daysInMonth).padStart(2, '0')}`,
+    daysInMonth,
+  };
+}
+
+/**
+ * Trả về chuỗi ngày YYYY-MM-DD của Thứ Hai đầu tuần chứa dateStr (tuần bắt đầu từ Thứ 2 -> Chủ Nhật).
+ */
+export function getStartOfWeekMon(dateStr: string): string {
+  const dow = getDayOfWeekFromDateString(dateStr); // 0 = CN, 1 = T2 .. 6 = T7
+  const diffToMonday = dow === 0 ? -6 : 1 - dow;
+  return addDaysToDateString(dateStr, diffToMonday);
+}
+
+/**
+ * Tách năm và tháng (0-indexed) từ chuỗi ngày YYYY-MM-DD.
+ */
+export function parseYearMonthFromDateStr(dateStr: string): {
+  year: number;
+  monthIndex0: number;
+} {
+  const [y, m] = dateStr.split('-').map(Number);
+  return { year: y, monthIndex0: m - 1 };
+}
+
+

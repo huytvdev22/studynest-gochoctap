@@ -56,7 +56,8 @@ import {
   getTodayAndTomorrow,
 } from '@/lib/date';
 import { calculateStudentProgressAndStreak } from '@/lib/streak';
-import { inferDefaultTtsLang, makeSrsCardKey } from '@/lib/studyAiAndSrs';
+import { makeSrsCardKey } from '@/lib/studyAiAndSrs';
+import { resolveAssignmentCardMeta } from '@/lib/studyCalendar';
 import { UserAvatar } from '@/components/ui/ThemeBadges';
 import {
   FlashcardStudyModal,
@@ -857,10 +858,10 @@ export function ClassDashboardPage() {
                     Nhiệm vụ sắp tới ({otherTasks.length})
                   </h2>
                   <Link
-                    to={`/app/classes/${studyClass.id}/sessions`}
+                    to={`/app/classes/${studyClass.id}/sessions?view=calendar`}
                     className="text-[11px] font-bold text-brand-700 hover:underline dark:text-brand-400"
                   >
-                    Xem tất cả
+                    Xem trên Lịch
                   </Link>
                 </div>
 
@@ -1191,19 +1192,16 @@ export function ClassDashboardPage() {
         {activeFlashcardTask && activeFlashcardTask.flashcards && (
           <FlashcardStudyModal
             title={activeFlashcardTask.title}
-            cards={activeFlashcardTask.flashcards.map((kw) => ({
-              lessonId: activeFlashcardTask.lessonId || activeFlashcardTask.id,
-              subject: activeFlashcardTask.subject || 'Giáo trình',
-              unitTitle: activeFlashcardTask.unitTitle || 'Chung',
-              keyword: kw,
-              ttsLang:
-                kw.ttsLang !== undefined
-                  ? kw.ttsLang
-                  : inferDefaultTtsLang(
-                      activeFlashcardTask.subject || '',
-                      activeFlashcardTask.ttsLang
-                    ),
-            }))}
+            cards={activeFlashcardTask.flashcards.map((kw) => {
+              const meta = resolveAssignmentCardMeta(kw, activeFlashcardTask);
+              return {
+                lessonId: meta.lessonId,
+                subject: meta.subject,
+                unitTitle: meta.unitTitle,
+                keyword: kw,
+                ttsLang: meta.ttsLang,
+              };
+            })}
             srsStates={srsStates}
             todayStr={today}
             onClose={() => setActiveFlashcardTask(null)}
@@ -1898,11 +1896,11 @@ export function ClassDashboardPage() {
                   );
                 })}
                 <Link
-                  to={`/app/classes/${studyClass.id}/sessions`}
+                  to={`/app/classes/${studyClass.id}/sessions?view=calendar`}
                   className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
                 >
                   <ClipboardCheck className="h-4 w-4" />
-                  Quản lý tất cả nhiệm vụ
+                  Mở Lịch &amp; Nhiệm vụ học tập
                 </Link>
               </div>
             ) : (

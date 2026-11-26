@@ -123,7 +123,7 @@ function RouteTitleUpdater() {
     } else if (/^\/app\/classes\/[^/]+\/sessions\/.+/.test(pathname)) {
       pageTitle = 'Chi tiết buổi học – StudyNest';
     } else if (/^\/app\/classes\/[^/]+\/sessions/.test(pathname)) {
-      pageTitle = 'Nhiệm vụ & Bài tập – StudyNest';
+      pageTitle = 'Lịch & Nhiệm vụ học tập – StudyNest';
     } else if (/^\/app\/classes\/[^/]+\/progress/.test(pathname)) {
       pageTitle = 'Sao & Chuỗi ngày học – StudyNest';
     } else if (/^\/app\/classes\/[^/]+\/profile/.test(pathname)) {

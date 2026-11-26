@@ -11,9 +11,9 @@ import {
   ArrowLeft,
   BookOpen,
   Calendar,
+  CalendarDays,
   Check,
   ChevronsUpDown,
-  ClipboardCheck,
   FolderKanban,
   LayoutDashboard,
   Menu,
@@ -185,8 +185,8 @@ function ClassLayoutInner() {
         {
           to: `${baseUrl}/sessions`,
           end: false,
-          label: 'Nhiệm vụ & Bài tập',
-          icon: ClipboardCheck,
+          label: 'Lịch & Nhiệm vụ',
+          icon: CalendarDays,
         },
         {
           to: `${baseUrl}/lessons`,
