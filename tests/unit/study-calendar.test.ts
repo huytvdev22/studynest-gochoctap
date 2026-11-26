@@ -11,9 +11,11 @@ import {
   buildCalendarDayMap,
   buildCustomFlashcardCandidates,
   buildMonthGridCells,
+  buildTodayAutoSrsReviewSummary,
   buildWeekDateStrings,
   computeUpcoming7DaysSummary,
   DEFAULT_CALENDAR_LAYER_FILTERS,
+  makeDailySrsReviewRecordId,
   resolveAssignmentCardMeta,
 } from '@/lib/studyCalendar';
 import { makeSrsCardKey } from '@/lib/studyAiAndSrs';
@@ -353,5 +355,49 @@ describe('Study Calendar Engine (SRS Forecast & Assignments)', () => {
       dueNext7DaysCount: 3,
       scheduledTasksNext7Days: 1,
     });
+  });
+
+  it('buildTodayAutoSrsReviewSummary tự động gom thẻ đến hạn, khử trùng lặp bài giao hôm nay và phân nhóm theo giáo trình', () => {
+    // Giả sử giáo viên đã giao bài 'les_en_1' (chứa 'pen') hôm nay -> 'pen' phải bị khử trùng lặp, chỉ còn '你好'
+    const summaryWithDedup = buildTodayAutoSrsReviewSummary({
+      todayStr: '2026-11-26',
+      lessons: sampleLessons,
+      srsStates: sampleSrs,
+      todayPendingFlashcardTasks: [
+        {
+          ...sampleAssignments[0],
+          dueDate: '2026-11-26',
+        },
+      ],
+    });
+
+    expect(summaryWithDedup.excludedDuplicateCount).toBe(1);
+    expect(summaryWithDedup.dueCards.map((c) => c.keyword.term)).toEqual(['你好']);
+    expect(summaryWithDedup.bySubject).toHaveLength(1);
+    expect(summaryWithDedup.bySubject[0].subject).toBe('Tiếng Trung HSK 1');
+
+    // Khi không có bài Flashcard nào giao hôm nay -> hiện đủ cả 2 thẻ (ưu tiên 'pen' hay quên + quá hạn trước '你好')
+    const summaryNoDedup = buildTodayAutoSrsReviewSummary({
+      todayStr: '2026-11-26',
+      lessons: sampleLessons,
+      srsStates: sampleSrs,
+      todayPendingFlashcardTasks: [],
+    });
+
+    expect(summaryNoDedup.excludedDuplicateCount).toBe(0);
+    expect(summaryNoDedup.dueCards.map((c) => c.keyword.term)).toEqual([
+      'pen',
+      '你好',
+    ]);
+    expect(summaryNoDedup.urgentCount).toBe(1);
+    expect(summaryNoDedup.overdueCount).toBe(1);
+    expect(summaryNoDedup.bySubject).toHaveLength(2);
+  });
+
+  it('makeDailySrsReviewRecordId không bắt đầu bằng srs_ và kết thúc bằng _studentUid để khớp Firestore Rules', () => {
+    const id = makeDailySrsReviewRecordId('2026-11-26', 'stu_abc');
+    expect(id).toBe('daily_review_2026-11-26_stu_abc');
+    expect(id.startsWith('srs_')).toBe(false);
+    expect(id.endsWith('_stu_abc')).toBe(true);
   });
 });

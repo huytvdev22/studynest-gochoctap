@@ -1284,6 +1284,7 @@ export async function submitStudentCompletion(params: {
   type: 'assignment' | 'session';
   assignmentId: string | null;
   sessionId: string | null;
+  customRecordId?: string;
   title: string;
   date: string;
   studentNote: string;
@@ -1292,7 +1293,9 @@ export async function submitStudentCompletion(params: {
   srsStates?: Record<string, SrsCardProgress>;
 }): Promise<LearningRecord> {
   const now = Timestamp.now();
-  const recordId = params.assignmentId
+  const recordId = params.customRecordId
+    ? params.customRecordId
+    : params.assignmentId
     ? `${params.assignmentId}_${params.studentUid}`
     : `session_${params.sessionId || params.date}_${params.studentUid}`;
 
@@ -1330,15 +1333,28 @@ export async function submitStudentCompletion(params: {
     if (existing && existing.instructorStatus === 'confirmed') {
       throw new Error('Nhiệm vụ này đã được giáo viên xác nhận, không thể chỉnh sửa.');
     }
-    state.learningRecords[params.classId][recordId] = record;
+    const mergedSrsStates =
+      params.srsStates || existing?.srsStates
+        ? { ...(existing?.srsStates || {}), ...(params.srsStates || {}) }
+        : undefined;
+    const savedRecord: LearningRecord = {
+      ...record,
+      ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
+    };
+    state.learningRecords[params.classId][recordId] = savedRecord;
     saveDemoState(state);
-    return record;
+    return savedRecord;
   }
 
   const { db } = getFirebaseServices();
   const ref = doc(db, 'classes', params.classId, 'learningRecords', recordId);
   const existingSnap = await getDoc(ref);
   if (existingSnap.exists()) {
+    const existing = existingSnap.data() as LearningRecord;
+    const mergedSrsStates =
+      params.srsStates || existing.srsStates
+        ? { ...(existing.srsStates || {}), ...(params.srsStates || {}) }
+        : undefined;
     await updateDoc(ref, {
       studentStatus: 'submitted',
       studentNote: record.studentNote,
@@ -1346,9 +1362,13 @@ export async function submitStudentCompletion(params: {
       updatedAt: now,
       ...(params.quizScore !== undefined ? { quizScore: params.quizScore } : {}),
       ...(params.quizTotal !== undefined ? { quizTotal: params.quizTotal } : {}),
-      ...(params.srsStates ? { srsStates: params.srsStates } : {}),
+      ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
     });
-    return { ...(existingSnap.data() as LearningRecord), ...record };
+    return {
+      ...existing,
+      ...record,
+      ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
+    };
   }
   await setDoc(ref, record);
   return record;

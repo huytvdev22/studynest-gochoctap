@@ -5,6 +5,7 @@ import {
   Backpack,
   BookOpen,
   Calendar,
+  CalendarDays,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -57,12 +58,19 @@ import {
 } from '@/lib/date';
 import { calculateStudentProgressAndStreak } from '@/lib/streak';
 import { makeSrsCardKey } from '@/lib/studyAiAndSrs';
-import { resolveAssignmentCardMeta } from '@/lib/studyCalendar';
+import {
+  buildTodayAutoSrsReviewSummary,
+  makeDailySrsReviewRecordId,
+  resolveAssignmentCardMeta,
+  type CalendarSrsCardItem,
+} from '@/lib/studyCalendar';
 import { UserAvatar } from '@/components/ui/ThemeBadges';
 import {
   FlashcardStudyModal,
   QuizTakeModal,
+  type StudyDeckCard,
 } from '@/components/study/InteractiveStudyModals';
+import { TodayAutoSrsReviewCard } from '@/components/study/TodayAutoSrsReviewCard';
 import { showAlertDialog } from '@/lib/alertDialog';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
 
@@ -89,7 +97,14 @@ export function ClassDashboardPage() {
   );
   const [activeFlashcardTask, setActiveFlashcardTask] =
     useState<Assignment | null>(null);
+  const [activeAutoSrsReview, setActiveAutoSrsReview] = useState<{
+    title: string;
+    cards: StudyDeckCard[];
+  } | null>(null);
   const [activeQuizTask, setActiveQuizTask] = useState<Assignment | null>(null);
+  const [studentSrsCache, setStudentSrsCache] = useState<
+    Record<string, Record<string, SrsCardProgress>>
+  >({});
   const [todayTaskFilter, setTodayTaskFilter] = useState<
     'all' | 'pending' | 'completed'
   >('all');
@@ -140,6 +155,27 @@ export function ClassDashboardPage() {
   useEffect(() => {
     void loadDashboardData();
   }, [loadDashboardData]);
+
+  // Khi giáo viên chọn lọc một học sinh cụ thể -> tải cache tiến độ SRS của học sinh đó để hiển thị thẻ đến hạn hôm nay
+  useEffect(() => {
+    if (
+      !studyClass ||
+      !isInstructorOrOwner ||
+      !selectedStudentUid ||
+      studentSrsCache[selectedStudentUid]
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void getStudentSrsStates(studyClass.id, selectedStudentUid).then((map) => {
+      if (!cancelled) {
+        setStudentSrsCache((prev) => ({ ...prev, [selectedStudentUid]: map }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [studyClass, isInstructorOrOwner, selectedStudentUid, studentSrsCache]);
 
   if (!studyClass || !user || !role) return null;
 
@@ -368,7 +404,8 @@ export function ClassDashboardPage() {
   ) => {
     setConfirmingRecordId(rec.id);
     try {
-      const stars = customStars ?? reviewStars[rec.id] ?? 3;
+      const defaultStars = rec.id.startsWith('daily_review_') ? 2 : 3;
+      const stars = customStars ?? reviewStars[rec.id] ?? defaultStars;
       const comment =
         customComment?.trim() ||
         reviewComments[rec.id]?.trim() ||
@@ -415,6 +452,41 @@ export function ClassDashboardPage() {
   // Nếu là Người hướng dẫn hoặc Chủ lớp, bỏ hoàn toàn giao diện này!
   // =========================================================================
   if (!isInstructorOrOwner) {
+    const todayPendingFlashcardTasks = studentTodayTasks.filter((t) => {
+      const rec = findTaskRecord(t, user.uid);
+      if (rec?.instructorStatus === 'confirmed') return false;
+      return t.taskType === 'flashcard' || Boolean(t.lessonId);
+    });
+    const autoSrsSummary = buildTodayAutoSrsReviewSummary({
+      todayStr: today,
+      lessons,
+      srsStates,
+      todayPendingFlashcardTasks,
+    });
+    const dailyReviewRecordId = makeDailySrsReviewRecordId(today, user.uid);
+    const dailyReviewRecord = records.find((r) => r.id === dailyReviewRecordId);
+
+    const handleStartAutoSrsReview = (
+      cards: CalendarSrsCardItem[],
+      title: string
+    ) => {
+      if (cards.length === 0) return;
+      setActiveAutoSrsReview({
+        title,
+        cards: cards.map((c) => ({
+          lessonId: c.lessonId,
+          subject: c.subject,
+          unitTitle: c.unitTitle,
+          keyword: c.keyword,
+          ttsLang: c.ttsLang,
+        })),
+      });
+    };
+
+    const hasAutoSrsBox =
+      autoSrsSummary.dueCards.length > 0 ||
+      autoSrsSummary.reviewedTodayCount > 0 ||
+      Boolean(dailyReviewRecord);
     return (
       <div className="space-y-4 sm:space-y-5">
         <h1 className="visually-hidden">Góc học hôm nay – {studyClass.name}</h1>
@@ -570,6 +642,18 @@ export function ClassDashboardPage() {
                   </button>
                 </div>
               )}
+
+              {/* Khối tự động đưa các thẻ SRS đến hạn cần ôn lại lên ngay đầu mục Học hôm nay */}
+              {hasAutoSrsBox &&
+                (todayTaskFilter !== 'completed' ||
+                  autoSrsSummary.dueCards.length === 0) && (
+                  <TodayAutoSrsReviewCard
+                    classId={studyClass.id}
+                    summary={autoSrsSummary}
+                    dailyReviewRecord={dailyReviewRecord}
+                    onStartReview={handleStartAutoSrsReview}
+                  />
+                )}
 
               {allTodayTasksCompleted && todayTaskFilter !== 'pending' && (
                 <div className="rounded-2xl border border-emerald-300 bg-gradient-to-r from-emerald-100/70 via-teal-50 to-white px-3 py-2 flex items-center gap-2.5 shadow-2xs dark:border-emerald-800 dark:from-emerald-950/50 dark:to-slate-900">
@@ -833,6 +917,8 @@ export function ClassDashboardPage() {
                       ? 'Chưa có bài học nào được hoàn thành hôm nay.'
                       : todayTaskFilter === 'pending'
                       ? 'Tuyệt vời! Không còn bài nào cần hoàn thành hôm nay.'
+                      : autoSrsSummary.dueCards.length > 0
+                      ? 'Hôm nay chưa có bài tập mới nào, em hãy ôn bộ từ đến hạn phía trên nhé!'
                       : 'Hôm nay chưa có bài học nào được chỉ định.'}
                   </p>
                   {todayTaskFilter === 'all' && (
@@ -1232,6 +1318,44 @@ export function ClassDashboardPage() {
           />
         )}
 
+        {activeAutoSrsReview && (
+          <FlashcardStudyModal
+            title={activeAutoSrsReview.title}
+            cards={activeAutoSrsReview.cards}
+            srsStates={srsStates}
+            todayStr={today}
+            onClose={() => setActiveAutoSrsReview(null)}
+            onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
+              setActiveAutoSrsReview(null);
+              await saveStudentSrsStates({
+                classId: studyClass.id,
+                studentUid: user.uid,
+                studentName: user.displayName,
+                todayDateStr: today,
+                srsStates: updatedSrsPatch,
+              });
+              // Tự động gửi phiếu báo cáo hoàn thành ôn tập SRS để giáo viên duyệt tặng sao & giữ Streak
+              // (Nếu phiếu hôm nay đã được giáo viên xác nhận trước đó, không ghi đè để tránh lỗi bảo mật)
+              if (dailyReviewRecord?.instructorStatus !== 'confirmed') {
+                await submitStudentCompletion({
+                  classId: studyClass.id,
+                  studentUid: user.uid,
+                  studentName: user.displayName,
+                  type: 'session',
+                  assignmentId: null,
+                  sessionId: null,
+                  customRecordId: dailyReviewRecordId,
+                  title: `Ôn tập từ mới đến hạn (${formatVietnameseDate(today, false)})`,
+                  date: today,
+                  studentNote: summaryNote,
+                  srsStates: updatedSrsPatch,
+                });
+              }
+              await loadDashboardData();
+            }}
+          />
+        )}
+
         {activeQuizTask && activeQuizTask.quizQuestions && (
           <QuizTakeModal
             title={activeQuizTask.title}
@@ -1287,6 +1411,28 @@ export function ClassDashboardPage() {
   // Bỏ hoàn toàn chế độ "Góc học tập (Mặc định)" cho giáo viên theo yêu cầu
   // =========================================================================
   const activeSelectedStudent = students.find((s) => s.uid === selectedStudentUid);
+  const selectedStudentSrsStates = activeSelectedStudent
+    ? studentSrsCache[activeSelectedStudent.uid] || null
+    : null;
+  const selectedStudentAutoSrs =
+    activeSelectedStudent && selectedStudentSrsStates
+      ? buildTodayAutoSrsReviewSummary({
+          todayStr: today,
+          lessons,
+          srsStates: selectedStudentSrsStates,
+          todayPendingFlashcardTasks: instructorTodayTasks.filter((t) => {
+            const rec = findTaskRecord(t, activeSelectedStudent.uid);
+            if (rec?.instructorStatus === 'confirmed') return false;
+            return t.taskType === 'flashcard' || Boolean(t.lessonId);
+          }),
+        })
+      : null;
+  const selectedStudentDailyReviewRec = activeSelectedStudent
+    ? records.find(
+        (r) =>
+          r.id === makeDailySrsReviewRecordId(today, activeSelectedStudent.uid)
+      )
+    : undefined;
 
   const viewingAssignment = viewingRecord?.assignmentId
     ? assignments.find((a) => a.id === viewingRecord.assignmentId)
@@ -1837,6 +1983,51 @@ export function ClassDashboardPage() {
                 + Thêm từ Thư viện
               </Link>
             </div>
+
+            {/* Trạng thái tự động ôn tập SRS hôm nay của học sinh đang chọn */}
+            {activeSelectedStudent &&
+              selectedStudentAutoSrs &&
+              (selectedStudentAutoSrs.dueCards.length > 0 ||
+                selectedStudentAutoSrs.reviewedTodayCount > 0) && (
+                <div
+                  className={`mt-4 rounded-2xl border p-3.5 space-y-1.5 ${
+                    selectedStudentAutoSrs.dueCards.length > 0
+                      ? 'border-rose-200 bg-rose-50/60 dark:border-rose-900/60 dark:bg-rose-950/25'
+                      : 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900/60 dark:bg-emerald-950/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs font-extrabold ${
+                        selectedStudentAutoSrs.dueCards.length > 0
+                          ? 'text-rose-800 dark:text-rose-200'
+                          : 'text-emerald-800 dark:text-emerald-200'
+                      }`}
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      {selectedStudentAutoSrs.dueCards.length > 0
+                        ? `Ôn tự động SRS: còn ${selectedStudentAutoSrs.dueCards.length} thẻ đến hạn`
+                        : `Đã ôn hết ${selectedStudentAutoSrs.reviewedTodayCount} thẻ SRS hôm nay`}
+                    </span>
+                    <Link
+                      to={`/app/classes/${studyClass.id}/sessions?view=calendar&date=${today}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-700 hover:underline dark:text-brand-400"
+                    >
+                      <CalendarDays className="h-3 w-3" />
+                      Xem Lịch
+                    </Link>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {selectedStudentAutoSrs.dueCards.length > 0
+                      ? `${selectedStudentAutoSrs.urgentCount} thẻ ưu tiên (hay quên/quá hạn) • Tự động hiển thị ngay đầu Góc học hôm nay của ${activeSelectedStudent.displayName}.`
+                      : selectedStudentDailyReviewRec?.instructorStatus === 'confirmed'
+                      ? `Đã xác nhận & tặng +${selectedStudentDailyReviewRec.starsAwarded} sao.`
+                      : selectedStudentDailyReviewRec?.studentStatus === 'submitted'
+                      ? 'Học sinh đã gửi phiếu báo cáo ôn tập, đang chờ bạn xác nhận tặng sao.'
+                      : 'Học sinh đã hoàn thành ôn tập theo đường cong quên lãng.'}
+                  </p>
+                </div>
+              )}
 
             {instructorTodayTasks.length > 0 ? (
               <div className="mt-4 space-y-3">

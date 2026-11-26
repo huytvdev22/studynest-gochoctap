@@ -616,3 +616,189 @@ export function computeUpcoming7DaysSummary(params: {
     scheduledTasksNext7Days,
   };
 }
+
+export const DEFAULT_AUTO_SRS_BATCH_SIZE = 15;
+
+/**
+ * Tạo ID chuẩn cho phiếu báo cáo hoàn thành ôn tập SRS tự động trong ngày.
+ * KHÔNG bắt đầu bằng 'srs_' để không bị listLearningRecords ẩn, và kết thúc bằng `_${studentUid}` để khớp Firestore Rules.
+ */
+export function makeDailySrsReviewRecordId(
+  todayStr: string,
+  studentUid: string
+): string {
+  return `daily_review_${todayStr}_${studentUid}`;
+}
+
+export interface TodayAutoSrsSubjectGroup {
+  subject: string;
+  cards: CalendarSrsCardItem[];
+  urgentCount: number;
+}
+
+export interface TodayAutoSrsReviewSummary {
+  dueCards: CalendarSrsCardItem[];
+  bySubject: TodayAutoSrsSubjectGroup[];
+  urgentCount: number;
+  overdueCount: number;
+  excludedDuplicateCount: number;
+  reviewedTodayCount: number;
+}
+
+/**
+ * Tự động gom các thẻ SRS đến hạn cần ôn lại cho mục "Hôm nay học gì",
+ * có khử trùng lặp với các bài Flashcard chưa hoàn thành đã được giáo viên giao hôm nay.
+ */
+export function buildTodayAutoSrsReviewSummary(params: {
+  todayStr: string;
+  lessons: Lesson[];
+  srsStates: Record<string, SrsCardProgress>;
+  todayPendingFlashcardTasks: Assignment[];
+}): TodayAutoSrsReviewSummary {
+  const { todayStr, lessons, srsStates, todayPendingFlashcardTasks } = params;
+
+  // 1. Tập khóa SRS đã nằm trong các bài Flashcard chưa xong hôm nay -> tránh hiện trùng
+  const duplicateKeys = new Set<string>();
+  const duplicateTermFallback = new Set<string>();
+  for (const task of todayPendingFlashcardTasks) {
+    const taskCards =
+      task.flashcards && task.flashcards.length > 0
+        ? task.flashcards
+        : lessons.find((l) => l.id === task.lessonId)?.keywords || [];
+    for (const kw of taskCards) {
+      if (!kw.term?.trim()) continue;
+      const meta = resolveAssignmentCardMeta(kw, task);
+      duplicateKeys.add(makeSrsCardKey(meta.lessonId, kw.term));
+      duplicateTermFallback.add(
+        `${meta.subject.trim().toLowerCase()}::${kw.term.trim().toLowerCase()}`
+      );
+    }
+  }
+
+  const lessonById = new Map<string, Lesson>();
+  for (const l of lessons) {
+    lessonById.set(l.id, l);
+  }
+
+  const dueCards: CalendarSrsCardItem[] = [];
+  let excludedDuplicateCount = 0;
+  let reviewedTodayCount = 0;
+
+  for (const srs of Object.values(srsStates)) {
+    if (!srs || !srs.term?.trim() || srs.level === 0) continue;
+
+    // Kiểm tra đã ôn trong hôm nay chưa (để hiển thị trạng thái hoàn thành)
+    const reviewedToday = Array.isArray(srs.history) && srs.history.length > 0
+      ? srs.history.some((h) => h?.date === todayStr)
+      : srs.lastReviewedDate === todayStr;
+    if (reviewedToday) {
+      reviewedTodayCount += 1;
+    }
+
+    // Chỉ lấy thẻ đang đến hạn hoặc quá hạn tính tới hôm nay
+    if (!srs.nextReviewDate || srs.nextReviewDate > todayStr) continue;
+
+    const linkedLesson = lessonById.get(srs.lessonId);
+    const subject = (linkedLesson?.subject || srs.subject || 'Giáo trình').trim();
+    const unitTitle = linkedLesson?.unitTitle?.trim() || srs.unitTitle || 'Chung';
+    const lessonTitle = linkedLesson?.title || srs.unitTitle || 'Bài học';
+
+    const exactKey = makeSrsCardKey(srs.lessonId, srs.term);
+    const fallbackKey = `${subject.toLowerCase()}::${srs.term.trim().toLowerCase()}`;
+    if (duplicateKeys.has(exactKey) || duplicateTermFallback.has(fallbackKey)) {
+      excludedDuplicateCount += 1;
+      continue;
+    }
+
+    const matchedKw = linkedLesson?.keywords.find(
+      (kw) =>
+        makeSrsCardKey(linkedLesson.id, kw.term) === srs.key ||
+        kw.term.trim().toLowerCase() === srs.term.trim().toLowerCase()
+    );
+    const ttsLang =
+      matchedKw?.ttsLang !== undefined
+        ? matchedKw.ttsLang
+        : srs.ttsLang !== undefined
+        ? srs.ttsLang
+        : inferDefaultTtsLang(subject, linkedLesson?.ttsLang);
+
+    const keyword: LessonKeyword = matchedKw
+      ? {
+          ...matchedKw,
+          sourceLessonId: srs.lessonId,
+          sourceSubject: subject,
+          sourceUnitTitle: unitTitle,
+        }
+      : {
+          term: srs.term,
+          meaning: srs.meaning,
+          example: srs.example || '',
+          pronunciation: srs.pronunciation || '',
+          ttsLang,
+          sourceLessonId: srs.lessonId,
+          sourceSubject: subject,
+          sourceUnitTitle: unitTitle,
+        };
+
+    const bucket = classifySrsCardBucket(srs, todayStr);
+    dueCards.push({
+      key: srs.key,
+      lessonId: srs.lessonId,
+      lessonTitle,
+      subject,
+      unitTitle,
+      keyword,
+      ttsLang,
+      srs,
+      bucket,
+      isOverdue: srs.nextReviewDate < todayStr,
+    });
+  }
+
+  // Ưu tiên: Hay quên (struggling) -> Quá hạn lâu nhất -> Tạm nhớ
+  const bucketRank: Record<SrsBucket, number> = {
+    struggling: 0,
+    due_soon: 1,
+    new: 2,
+    mastered: 3,
+  };
+  dueCards.sort((a, b) => {
+    const bDiff = bucketRank[a.bucket] - bucketRank[b.bucket];
+    if (bDiff !== 0) return bDiff;
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    return a.srs.nextReviewDate.localeCompare(b.srs.nextReviewDate);
+  });
+
+  const subjectMap = new Map<string, TodayAutoSrsSubjectGroup>();
+  let urgentCount = 0;
+  let overdueCount = 0;
+
+  for (const card of dueCards) {
+    const isUrgent = card.bucket === 'struggling' || card.isOverdue;
+    if (isUrgent) urgentCount += 1;
+    if (card.isOverdue) overdueCount += 1;
+
+    const group = subjectMap.get(card.subject) || {
+      subject: card.subject,
+      cards: [],
+      urgentCount: 0,
+    };
+    group.cards.push(card);
+    if (isUrgent) group.urgentCount += 1;
+    subjectMap.set(card.subject, group);
+  }
+
+  const bySubject = Array.from(subjectMap.values()).sort(
+    (a, b) => b.cards.length - a.cards.length
+  );
+
+  return {
+    dueCards,
+    bySubject,
+    urgentCount,
+    overdueCount,
+    excludedDuplicateCount,
+    reviewedTodayCount,
+  };
+}
+
