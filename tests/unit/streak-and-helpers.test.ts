@@ -39,11 +39,13 @@ import {
   getLessonStudyStats,
   getUniqueUnitTitlesForSubject,
   inferDefaultTtsLang,
+  isQuizRelatedTermVisibleInQuestion,
   isVietnameseText,
   makeSrsCardKey,
   parseFlashcardAiResponse,
   parseQuizAiResponse,
   resolveCreateLessonModalDefaults,
+  shouldShowQuizOptionAudio,
 } from '@/lib/studyAiAndSrs';
 import {
   buildLearningContributionCalendar,
@@ -1022,4 +1024,53 @@ Hy vọng thông tin này giúp ích cho bạn!`;
     expect(achievements.find((a) => a.id === 'yearly_100')?.unlocked).toBe(true);
   });
 });
+
+describe('Quiz Anti-Spoiler Audio Helpers', () => {
+  it('chặn hiện nút Nghe khi relatedTerm không xuất hiện trong đề bài (tránh lộ đáp án)', () => {
+    expect(
+      isQuizRelatedTermVisibleInQuestion(
+        'Khi cô giáo bắt đầu giờ học và muốn em mở sách giáo khoa ra, cô sẽ nói gì?',
+        'Open your book, please!'
+      )
+    ).toBe(false);
+
+    expect(
+      isQuizRelatedTermVisibleInQuestion(
+        'Điền từ còn thiếu: "___ your book, please!"',
+        'open'
+      )
+    ).toBe(false);
+
+    // Tránh khớp giả từ con "pen" bên trong "open"
+    expect(
+      isQuizRelatedTermVisibleInQuestion('Please open the door.', 'pen')
+    ).toBe(false);
+  });
+
+  it('cho phép hiện nút Nghe ở đề bài khi relatedTerm đã xuất hiện công khai trong câu hỏi', () => {
+    expect(
+      isQuizRelatedTermVisibleInQuestion(
+        "Cụm từ 'close your book' có nghĩa là gì?",
+        'close your book'
+      )
+    ).toBe(true);
+
+    expect(
+      isQuizRelatedTermVisibleInQuestion(
+        'Từ "你好" có nghĩa tiếng Việt là gì?',
+        '你好'
+      )
+    ).toBe(true);
+  });
+
+  it('shouldShowQuizOptionAudio bật loa công bằng cho đáp án ngoại ngữ và tắt với nghĩa tiếng Việt / môn tắt loa', () => {
+    expect(shouldShowQuizOptionAudio('Open your book, please!', 'en-US')).toBe(
+      true
+    );
+    expect(shouldShowQuizOptionAudio('mở sách của bạn ra', 'en-US')).toBe(false);
+    expect(shouldShowQuizOptionAudio('Open your book, please!', '')).toBe(false);
+    expect(shouldShowQuizOptionAudio('mở sách của bạn ra', 'vi-VN')).toBe(true);
+  });
+});
+
 

@@ -31,8 +31,10 @@ import {
   computeNextSrsState,
   detectTextTtsLang,
   inferDefaultTtsLang,
+  isQuizRelatedTermVisibleInQuestion,
   isVietnameseText,
   makeSrsCardKey,
+  shouldShowQuizOptionAudio,
   speakTextWithTts,
   type SrsBucket,
   type SrsReviewRating,
@@ -1121,24 +1123,34 @@ export function QuizTakeModal({
                     <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
                       Câu {qIdx + 1}: {q.question}
                     </div>
-                    {effectiveTtsLang && q.relatedTerm && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          speakTextWithTts(q.relatedTerm!, effectiveTtsLang, false)
-                        }
-                        title={`Nghe phát âm: ${q.relatedTerm}`}
-                        className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300 transition"
-                      >
-                        <Volume2 className="h-3.5 w-3.5" />
-                        Nghe
-                      </button>
-                    )}
+                    {effectiveTtsLang &&
+                      q.relatedTerm &&
+                      isQuizRelatedTermVisibleInQuestion(
+                        q.question,
+                        q.relatedTerm
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakTextWithTts(q.relatedTerm!, effectiveTtsLang, false)
+                          }
+                          title="Nghe phát âm cụm từ trong câu hỏi"
+                          aria-label={`Nghe phát âm cụm từ trong câu ${qIdx + 1}`}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300 transition"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" />
+                          Nghe
+                        </button>
+                      )}
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {q.options.map((opt, oIdx) => {
                       const isSelected = chosen === oIdx;
+                      const showOptionAudio = shouldShowQuizOptionAudio(
+                        opt,
+                        effectiveTtsLang
+                      );
                       let optionStyle =
                         'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
 
@@ -1156,23 +1168,41 @@ export function QuizTakeModal({
                       }
 
                       return (
-                        <button
+                        <div
                           key={oIdx}
-                          type="button"
-                          disabled={isEvaluated}
-                          onClick={() =>
-                            setSelectedAnswers((prev) => ({
-                              ...prev,
-                              [q.id]: oIdx,
-                            }))
-                          }
-                          className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs sm:text-sm font-semibold transition ${optionStyle}`}
+                          className={`flex items-stretch rounded-xl border text-xs sm:text-sm font-semibold transition ${optionStyle}`}
                         >
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                            {String.fromCharCode(65 + oIdx)}
-                          </span>
-                          <span className="flex-1">{opt}</span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={isEvaluated}
+                            onClick={() =>
+                              setSelectedAnswers((prev) => ({
+                                ...prev,
+                                [q.id]: oIdx,
+                              }))
+                            }
+                            className="flex flex-1 min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left rounded-l-xl focus-visible:z-10"
+                          >
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {String.fromCharCode(65 + oIdx)}
+                            </span>
+                            <span className="flex-1 break-words">{opt}</span>
+                          </button>
+
+                          {showOptionAudio && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakTextWithTts(opt, effectiveTtsLang, false)
+                              }
+                              title={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
+                              aria-label={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
+                              className="shrink-0 inline-flex items-center justify-center rounded-r-xl border-l border-slate-200/80 px-2.5 text-slate-500 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 transition"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -1180,33 +1210,68 @@ export function QuizTakeModal({
                   {/* Giải thích khi đã chấm điểm */}
                   {isEvaluated && (
                     <div
-                      className={`rounded-xl p-3 text-xs ${
+                      className={`rounded-xl p-3 text-xs space-y-2 ${
                         isCorrect
                           ? 'bg-emerald-100/70 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
                           : 'bg-rose-100/70 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 font-extrabold">
-                        {isCorrect ? (
-                          <>
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                            Chính xác!
-                          </>
-                        ) : (
-                          <>
-                            <XCircle className="h-4 w-4 text-rose-600" />
-                            {isAnswered
-                              ? `Chưa đúng (Đáp án đúng là ${String.fromCharCode(
-                                  65 + q.correctIndex
-                                )}: ${q.options[q.correctIndex]})`
-                              : `Chưa chọn đáp án (Đáp án đúng là ${String.fromCharCode(
-                                  65 + q.correctIndex
-                                )}: ${q.options[q.correctIndex]})`}
-                          </>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-extrabold">
+                          {isCorrect ? (
+                            <>
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              Chính xác!
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="h-4 w-4 text-rose-600" />
+                              {isAnswered
+                                ? `Chưa đúng (Đáp án đúng là ${String.fromCharCode(
+                                    65 + q.correctIndex
+                                  )}: ${q.options[q.correctIndex]})`
+                                : `Chưa chọn đáp án (Đáp án đúng là ${String.fromCharCode(
+                                    65 + q.correctIndex
+                                  )}: ${q.options[q.correctIndex]})`}
+                            </>
+                          )}
+                        </div>
+
+                        {effectiveTtsLang && q.relatedTerm && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakTextWithTts(
+                                  q.relatedTerm!,
+                                  effectiveTtsLang,
+                                  false
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-brand-800 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-brand-300"
+                            >
+                              <Volume2 className="h-3 w-3" />
+                              Nghe từ đúng
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakTextWithTts(
+                                  q.relatedTerm!,
+                                  effectiveTtsLang,
+                                  true
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-slate-200"
+                            >
+                              <Turtle className="h-3 w-3" />
+                              Đọc chậm
+                            </button>
+                          </div>
                         )}
                       </div>
                       {q.explanation && (
-                        <p className="mt-1 opacity-90">
+                        <p className="opacity-90">
                           <strong>Giải thích:</strong> {q.explanation}
                         </p>
                       )}

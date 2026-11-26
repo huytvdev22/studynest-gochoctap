@@ -1035,3 +1035,58 @@ export function parseQuizAiResponse(
   }
 }
 
+function escapeRegExpChars(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeQuizMatchText(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/^[“”"'‘’`([{\s]+|[“”"'‘’`)\]}.,!?;:\s]+$/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Kiểm tra từ khóa `relatedTerm` có thực sự xuất hiện công khai ngay trong nội dung câu hỏi hay không.
+ * Dùng để chặn lỗi lộ đáp án khi bấm nút Nghe (hoặc rê chuột xem tooltip) ở các câu hỏi tiếng Việt
+ * yêu cầu chọn câu/từ ngoại ngữ tương ứng.
+ */
+export function isQuizRelatedTermVisibleInQuestion(
+  question: string,
+  relatedTerm?: string
+): boolean {
+  const normTerm = normalizeQuizMatchText(relatedTerm || '');
+  const normQuestion = (question || '').toLowerCase().replace(/\s+/g, ' ');
+  if (!normTerm || !normQuestion) return false;
+
+  // Nếu relatedTerm là chữ Latin (Tiếng Anh, Tiếng Pháp...) -> kiểm tra ranh giới từ để tránh khớp giả (VD: "pen" trong "open")
+  if (/^[a-z0-9]/.test(normTerm) && /[a-z0-9]$/.test(normTerm)) {
+    const pattern = new RegExp(
+      `(^|[^a-z0-9])${escapeRegExpChars(normTerm)}($|[^a-z0-9])`,
+      'i'
+    );
+    return pattern.test(normQuestion);
+  }
+
+  // Các hệ chữ tượng hình / không dùng khoảng trắng (Trung, Nhật, Hàn...)
+  return normQuestion.includes(normTerm);
+}
+
+/**
+ * Quyết định có hiển thị nút loa đọc phát âm công bằng cho từng đáp án A/B/C/D hay không.
+ * - Khi tắt loa (`''`): luôn ẩn.
+ * - Khi giáo trình là ngoại ngữ (khác `vi-VN`): chỉ bật loa cho đáp án không chứa tiếng Việt có dấu,
+ *   tránh đọc nghĩa tiếng Việt bằng giọng tiếng Anh/Trung/Nhật.
+ */
+export function shouldShowQuizOptionAudio(
+  optionText: string,
+  effectiveTtsLang: SupportedTtsLang
+): boolean {
+  const clean = (optionText || '').trim();
+  if (!effectiveTtsLang || !clean) return false;
+  if (effectiveTtsLang === 'vi-VN') return true;
+  return !isVietnameseText(clean);
+}
+
+
