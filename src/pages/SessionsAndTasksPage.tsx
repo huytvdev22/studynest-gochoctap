@@ -65,7 +65,9 @@ import {
 } from '@/components/study/ScheduleStudyModal';
 import { StudyCalendarView } from '@/components/study/StudyCalendarView';
 import {
+  makeDailySrsReviewRecordId,
   resolveAssignmentCardMeta,
+  summarizeDailySrsStates,
   type CalendarSrsCardItem,
 } from '@/lib/studyCalendar';
 
@@ -946,7 +948,7 @@ export function SessionsAndTasksPage() {
           srsStates={activeSrsStates}
           todayStr={today}
           onClose={() => setActiveSrsPractice(null)}
-          onSaveProgress={async ({ updatedSrsPatch }) => {
+          onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             setActiveSrsPractice(null);
             const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
             const targetName = isStudent
@@ -961,6 +963,33 @@ export function SessionsAndTasksPage() {
               srsStates: updatedSrsPatch,
             });
             setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
+
+            // Nếu học sinh ôn thẻ đến hạn từ Lịch hôm nay -> đồng bộ cộng dồn vào phiếu báo cáo ngày hôm nay
+            if (isStudent) {
+              const dailyRecordId = makeDailySrsReviewRecordId(today, user.uid);
+              const existingDaily = records.find((r) => r.id === dailyRecordId);
+              if (existingDaily?.instructorStatus !== 'confirmed') {
+                const dailyStats = summarizeDailySrsStates(merged, today);
+                await submitStudentCompletion({
+                  classId: studyClass.id,
+                  studentUid: user.uid,
+                  studentName: user.displayName,
+                  type: 'session',
+                  assignmentId: null,
+                  sessionId: null,
+                  customRecordId: dailyRecordId,
+                  title: `Ôn tập từ mới đến hạn (${formatVietnameseDate(today, false)})`,
+                  date: today,
+                  studentNote:
+                    dailyStats.total > 0 ? dailyStats.summaryNote : summaryNote,
+                  srsStates:
+                    dailyStats.total > 0
+                      ? dailyStats.reviewedSrsPatch
+                      : updatedSrsPatch,
+                });
+                await loadAll();
+              }
+            }
           }}
         />
       )}

@@ -11,12 +11,14 @@ import {
   buildCalendarDayMap,
   buildCustomFlashcardCandidates,
   buildMonthGridCells,
+  buildSubmissionFlashcardEntries,
   buildTodayAutoSrsReviewSummary,
   buildWeekDateStrings,
   computeUpcoming7DaysSummary,
   DEFAULT_CALENDAR_LAYER_FILTERS,
   makeDailySrsReviewRecordId,
   resolveAssignmentCardMeta,
+  summarizeDailySrsStates,
 } from '@/lib/studyCalendar';
 import { makeSrsCardKey } from '@/lib/studyAiAndSrs';
 import type {
@@ -399,5 +401,82 @@ describe('Study Calendar Engine (SRS Forecast & Assignments)', () => {
     expect(id).toBe('daily_review_2026-11-26_stu_abc');
     expect(id.startsWith('srs_')).toBe(false);
     expect(id.endsWith('_stu_abc')).toBe(true);
+  });
+
+  it('summarizeDailySrsStates và buildSubmissionFlashcardEntries tổng hợp đủ toàn bộ thẻ đã ôn nhiều đợt trong ngày', () => {
+    const multiBatchSrs: Record<string, SrsCardProgress> = {
+      // Thẻ 1 ôn trong đợt trước của ngày 2026-11-29
+      [penKey]: {
+        key: penKey,
+        lessonId: 'les_en_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1: First Day',
+        term: 'pen',
+        meaning: 'cây bút mực',
+        example: '',
+        level: 2,
+        streakCorrect: 1,
+        lastReviewedDate: '2026-11-29',
+        nextReviewDate: '2026-12-02',
+        lastRating: 'good',
+        history: [{ date: '2026-11-29', rating: 'good', intervalDays: 3 }],
+      },
+      // Thẻ 2 ôn ở đợt cuối cùng của ngày 2026-11-29
+      [niHaoKey]: {
+        key: niHaoKey,
+        lessonId: 'les_zh_1',
+        subject: 'Tiếng Trung HSK 1',
+        unitTitle: 'Bài 1',
+        term: '你好',
+        meaning: 'xin chào',
+        example: '',
+        level: 3,
+        streakCorrect: 2,
+        lastReviewedDate: '2026-11-29',
+        nextReviewDate: '2026-12-13',
+        lastRating: 'easy',
+        history: [{ date: '2026-11-29', rating: 'easy', intervalDays: 14 }],
+      },
+      // Thẻ 3 ôn ngày khác (2026-11-25) -> KHÔNG được tính vào ngày 29/11
+      [pencilKey]: {
+        key: pencilKey,
+        lessonId: 'les_en_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1: First Day',
+        term: 'pencil',
+        meaning: 'bút chì',
+        example: '',
+        level: 2,
+        streakCorrect: 1,
+        lastReviewedDate: '2026-11-25',
+        nextReviewDate: '2026-11-28',
+        lastRating: 'good',
+        history: [{ date: '2026-11-25', rating: 'good', intervalDays: 3 }],
+      },
+    };
+
+    const daily = summarizeDailySrsStates(multiBatchSrs, '2026-11-29');
+    expect(daily.total).toBe(2);
+    expect(daily.easyCount).toBe(1);
+    expect(daily.goodCount).toBe(1);
+    expect(daily.forgotCount).toBe(0);
+    expect(daily.summaryNote).toContain('Đã ôn xong 2 thẻ Flashcard hôm nay');
+
+    // Khi giáo viên mở SubmissionDetailModal cho phiếu daily_review_ (record.srsStates có thể chỉ chứa 1 thẻ cuối,
+    // nhưng studentSrs chứa đủ các thẻ đã ôn trong ngày 2026-11-29) -> phải hiển thị đủ cả 2 thẻ, không hiện 0 thẻ!
+    const entries = buildSubmissionFlashcardEntries({
+      record: {
+        date: '2026-11-29',
+        srsStates: { [niHaoKey]: multiBatchSrs[niHaoKey] },
+      },
+      assignment: null,
+      lesson: null,
+      studentSrs: multiBatchSrs,
+      defaultTtsLang: '',
+    });
+
+    expect(entries.map((e) => e.keyword.term)).toEqual(['pen', '你好']);
+    expect(entries[0].subject).toBe('Everybody Up 1');
+    expect(entries[1].ttsLang).toBe('zh-CN');
   });
 });

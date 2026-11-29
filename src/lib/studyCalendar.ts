@@ -802,3 +802,185 @@ export function buildTodayAutoSrsReviewSummary(params: {
   };
 }
 
+export interface DailySrsReviewStats {
+  total: number;
+  easyCount: number;
+  goodCount: number;
+  forgotCount: number;
+  reviewedSrsPatch: Record<string, SrsCardProgress>;
+  summaryNote: string;
+}
+
+/**
+ * Tổng hợp toàn bộ các thẻ SRS đã được học sinh ôn trong một ngày `dateStr` (gộp qua nhiều lượt trong ngày).
+ * Giúp phiếu `daily_review_${dateStr}_${studentUid}` luôn phản ánh đúng tổng số thẻ đã ôn thay vì chỉ lượt cuối cùng.
+ */
+export function summarizeDailySrsStates(
+  srsStates: Record<string, SrsCardProgress>,
+  dateStr: string
+): DailySrsReviewStats {
+  let easyCount = 0;
+  let goodCount = 0;
+  let forgotCount = 0;
+  const reviewedSrsPatch: Record<string, SrsCardProgress> = {};
+
+  for (const [key, srs] of Object.entries(srsStates)) {
+    if (!srs || !srs.term?.trim() || srs.level === 0) continue;
+
+    const historyEntry = Array.isArray(srs.history)
+      ? srs.history.find((h) => h && h.date === dateStr)
+      : undefined;
+    const isReviewedOnDate =
+      Boolean(historyEntry) || srs.lastReviewedDate === dateStr;
+    if (!isReviewedOnDate) continue;
+
+    const rating = historyEntry?.rating || srs.lastRating || 'good';
+    if (rating === 'easy') easyCount += 1;
+    else if (rating === 'forgot') forgotCount += 1;
+    else goodCount += 1;
+
+    reviewedSrsPatch[key] = srs;
+  }
+
+  const total = Object.keys(reviewedSrsPatch).length;
+  const summaryNote = `Đã ôn xong ${total} thẻ Flashcard hôm nay (Nhớ kỹ: ${easyCount}, Tạm nhớ: ${goodCount}, Cần ôn lại: ${forgotCount}).`;
+
+  return {
+    total,
+    easyCount,
+    goodCount,
+    forgotCount,
+    reviewedSrsPatch,
+    summaryNote,
+  };
+}
+
+export interface SubmissionFlashcardEntry {
+  key: string;
+  keyword: LessonKeyword;
+  subject: string;
+  unitTitle: string;
+  ttsLang: SupportedTtsLang;
+  srsProg?: SrsCardProgress;
+}
+
+/**
+ * Dựng danh sách thẻ Flashcard hiển thị trong SubmissionDetailModal:
+ * - Ưu tiên lấy từ `assignment.flashcards` hoặc `lesson.keywords` nếu có.
+ * - Với phiếu ôn tập tự do/tự động (`assignment === null && lesson === null`, VD: `daily_review_...`),
+ *   tự động tổng hợp thẻ từ `record.srsStates` kết hợp các thẻ có lịch sử ôn đúng ngày `record.date` trong `studentSrs`.
+ */
+export function buildSubmissionFlashcardEntries(params: {
+  record: Pick<LearningRecord, 'date' | 'srsStates'>;
+  assignment?: Assignment | null;
+  lesson?: Lesson | null;
+  studentSrs: Record<string, SrsCardProgress>;
+  defaultTtsLang: SupportedTtsLang;
+}): SubmissionFlashcardEntry[] {
+  const { record, assignment, lesson, studentSrs, defaultTtsLang } = params;
+  const mergedSrsMap: Record<string, SrsCardProgress> = {
+    ...studentSrs,
+    ...(record.srsStates || {}),
+  };
+
+  const staticKeywords: LessonKeyword[] =
+    assignment?.flashcards && assignment.flashcards.length > 0
+      ? assignment.flashcards
+      : lesson?.keywords && lesson.keywords.length > 0
+      ? lesson.keywords
+      : [];
+
+  if (staticKeywords.length > 0) {
+    return staticKeywords.map((card) => {
+      const targetLessonId =
+        card.sourceLessonId || assignment?.lessonId || lesson?.id || '';
+      const subject =
+        card.sourceSubject || assignment?.subject || lesson?.subject || '';
+      const unitTitle =
+        card.sourceUnitTitle || assignment?.unitTitle || lesson?.unitTitle || '';
+      const targetTermClean = card.term.trim().toLowerCase().replace(/\s+/g, '_');
+      const directKey = targetLessonId
+        ? makeSrsCardKey(targetLessonId, card.term)
+        : '';
+
+      let srsProg = directKey ? mergedSrsMap[directKey] : undefined;
+      if (!srsProg) {
+        const foundKey = Object.keys(mergedSrsMap).find((k) =>
+          k.endsWith(`::${targetTermClean}`)
+        );
+        if (foundKey) {
+          srsProg = mergedSrsMap[foundKey];
+        }
+      }
+
+      const ttsLang =
+        card.ttsLang !== undefined
+          ? card.ttsLang
+          : defaultTtsLang || inferDefaultTtsLang(subject);
+
+      return {
+        key: directKey || `${targetTermClean}_${subject}`,
+        keyword: card,
+        subject,
+        unitTitle,
+        ttsLang,
+        srsProg,
+      };
+    });
+  }
+
+  // Trường hợp phiếu ôn tập SRS tổng hợp trong ngày (không gắn 1 bài cố định)
+  const recordSrsKeys = new Set(Object.keys(record.srsStates || {}));
+  const collected = new Map<string, SrsCardProgress>();
+
+  for (const [key, srs] of Object.entries(mergedSrsMap)) {
+    if (!srs || !srs.term?.trim()) continue;
+    const reviewedOnRecordDate =
+      (Array.isArray(srs.history) &&
+        srs.history.some((h) => h && h.date === record.date)) ||
+      srs.lastReviewedDate === record.date;
+
+    if (recordSrsKeys.has(key) || reviewedOnRecordDate) {
+      collected.set(key, srs);
+    }
+  }
+
+  // Sắp xếp ưu tiên: Cần ôn lại -> Tạm nhớ -> Nhớ kỹ
+  const ratingOrder: Record<string, number> = {
+    forgot: 0,
+    good: 1,
+    easy: 2,
+  };
+
+  return Array.from(collected.entries())
+    .sort(([, a], [, b]) => {
+      const rA = ratingOrder[a.lastRating || 'good'] ?? 1;
+      const rB = ratingOrder[b.lastRating || 'good'] ?? 1;
+      if (rA !== rB) return rA - rB;
+      return (a.subject || '').localeCompare(b.subject || '', 'vi');
+    })
+    .map(([key, srs]) => {
+      const subject = srs.subject || '';
+      const ttsLang =
+        srs.ttsLang !== undefined ? srs.ttsLang : inferDefaultTtsLang(subject);
+      return {
+        key,
+        keyword: {
+          term: srs.term,
+          meaning: srs.meaning,
+          example: srs.example || '',
+          pronunciation: srs.pronunciation || '',
+          ttsLang,
+          sourceLessonId: srs.lessonId,
+          sourceSubject: subject,
+          sourceUnitTitle: srs.unitTitle,
+        },
+        subject,
+        unitTitle: srs.unitTitle || '',
+        ttsLang,
+        srsProg: srs,
+      };
+    });
+}
+
+

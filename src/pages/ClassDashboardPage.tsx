@@ -62,6 +62,7 @@ import {
   buildTodayAutoSrsReviewSummary,
   makeDailySrsReviewRecordId,
   resolveAssignmentCardMeta,
+  summarizeDailySrsStates,
   type CalendarSrsCardItem,
 } from '@/lib/studyCalendar';
 import { UserAvatar } from '@/components/ui/ThemeBadges';
@@ -1327,13 +1328,22 @@ export function ClassDashboardPage() {
             onClose={() => setActiveAutoSrsReview(null)}
             onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
               setActiveAutoSrsReview(null);
-              await saveStudentSrsStates({
+              const mergedSrs = await saveStudentSrsStates({
                 classId: studyClass.id,
                 studentUid: user.uid,
                 studentName: user.displayName,
                 todayDateStr: today,
                 srsStates: updatedSrsPatch,
               });
+              // Tổng hợp toàn bộ các thẻ đã ôn trong cả ngày hôm nay (tránh ghi đè mất số thẻ các đợt trước)
+              const dailyStats = summarizeDailySrsStates(mergedSrs, today);
+              const effectivePatch =
+                dailyStats.total > 0
+                  ? dailyStats.reviewedSrsPatch
+                  : updatedSrsPatch;
+              const effectiveNote =
+                dailyStats.total > 0 ? dailyStats.summaryNote : summaryNote;
+
               // Tự động gửi phiếu báo cáo hoàn thành ôn tập SRS để giáo viên duyệt tặng sao & giữ Streak
               // (Nếu phiếu hôm nay đã được giáo viên xác nhận trước đó, không ghi đè để tránh lỗi bảo mật)
               if (dailyReviewRecord?.instructorStatus !== 'confirmed') {
@@ -1347,8 +1357,8 @@ export function ClassDashboardPage() {
                   customRecordId: dailyReviewRecordId,
                   title: `Ôn tập từ mới đến hạn (${formatVietnameseDate(today, false)})`,
                   date: today,
-                  studentNote: summaryNote,
-                  srsStates: updatedSrsPatch,
+                  studentNote: effectiveNote,
+                  srsStates: effectivePatch,
                 });
               }
               await loadDashboardData();
@@ -1439,12 +1449,13 @@ export function ClassDashboardPage() {
     : null;
   const viewingLesson = viewingAssignment?.lessonId
     ? lessons.find((l) => l.id === viewingAssignment.lessonId)
-    : lessons.find(
+    : viewingRecord && !viewingRecord.id.startsWith('daily_review_')
+    ? lessons.find(
         (l) =>
-          viewingRecord &&
           l.title &&
           viewingRecord.title.toLowerCase().includes(l.title.toLowerCase())
-      );
+      )
+    : null;
   const viewingStudent = viewingRecord
     ? students.find((s) => s.uid === viewingRecord.studentUid)
     : null;

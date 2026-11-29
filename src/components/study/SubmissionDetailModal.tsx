@@ -19,7 +19,6 @@ import type {
   ClassMember,
   LearningRecord,
   Lesson,
-  LessonKeyword,
   QuizQuestion,
   SrsCardProgress,
   StudyClass,
@@ -28,9 +27,9 @@ import { formatVietnameseDate, getTodayAndTomorrow } from '@/lib/date';
 import {
   classifySrsCardBucket,
   inferDefaultTtsLang,
-  makeSrsCardKey,
   speakTextWithTts,
 } from '@/lib/studyAiAndSrs';
+import { buildSubmissionFlashcardEntries } from '@/lib/studyCalendar';
 import { getStudentSrsStates } from '@/services/studyNestService';
 import { SrsStatusBadge } from '@/components/study/InteractiveStudyModals';
 
@@ -61,7 +60,11 @@ export function SubmissionDetailModal({
   onConfirm,
   isConfirming = false,
 }: SubmissionDetailModalProps) {
-  const [stars, setStars] = useState<number>(record.starsAwarded > 0 ? record.starsAwarded : 3);
+  const defaultStars =
+    record.starsAwarded > 0
+      ? record.starsAwarded
+      : assignment?.starsReward || (record.id.startsWith('daily_review_') ? 2 : 3);
+  const [stars, setStars] = useState<number>(defaultStars);
   const [comment, setComment] = useState<string>(
     record.instructorComment || 'Làm bài rất tốt, tiếp tục phát huy nhé!'
   );
@@ -72,6 +75,7 @@ export function SubmissionDetailModal({
 
   const isFlashcard =
     assignment?.taskType === 'flashcard' ||
+    record.id.startsWith('daily_review_') ||
     record.title.toLowerCase().includes('flashcard') ||
     record.studentNote.toLowerCase().includes('flashcard') ||
     record.studentNote.toLowerCase().includes('thẻ');
@@ -82,21 +86,24 @@ export function SubmissionDetailModal({
     record.title.toLowerCase().includes('trắc nghiệm') ||
     record.title.toLowerCase().includes('quiz');
 
-  // Lấy danh sách thẻ Flashcard từ assignment hoặc lesson
-  const flashcardList: LessonKeyword[] =
-    assignment?.flashcards && assignment.flashcards.length > 0
-      ? assignment.flashcards
-      : lesson?.keywords && lesson.keywords.length > 0
-      ? lesson.keywords
-      : [];
-
-  // Lấy danh sách câu hỏi trắc nghiệm từ assignment
-  const quizQuestions: QuizQuestion[] = assignment?.quizQuestions || [];
-
   const ttsLang =
     assignment?.ttsLang ||
     lesson?.ttsLang ||
     inferDefaultTtsLang(assignment?.subject || lesson?.subject || '');
+
+  // Dựng danh sách thẻ Flashcard từ assignment/lesson hoặc tự động tổng hợp từ SRS đã ôn trong ngày
+  const flashcardEntries = isFlashcard
+    ? buildSubmissionFlashcardEntries({
+        record,
+        assignment,
+        lesson,
+        studentSrs,
+        defaultTtsLang: ttsLang,
+      })
+    : [];
+
+  // Lấy danh sách câu hỏi trắc nghiệm từ assignment
+  const quizQuestions: QuizQuestion[] = assignment?.quizQuestions || [];
 
   // Load SRS của học sinh này nếu là bài Flashcard
   useEffect(() => {
@@ -346,42 +353,30 @@ export function SubmissionDetailModal({
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Danh sách thẻ trong bài ({flashcardList.length} thẻ)
+                    Danh sách thẻ đã ôn ({flashcardEntries.length} thẻ)
                   </h3>
                   {loadingSrs && (
                     <span className="text-xs text-slate-400">Đang tải lịch sử nhớ SRS...</span>
                   )}
                 </div>
 
-                {flashcardList.length === 0 ? (
+                {flashcardEntries.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                    Bài học này không chứa danh sách từ khóa cố định. Học sinh đã hoàn thành ôn tập theo ghi chú ở trên.
+                    {loadingSrs
+                      ? 'Đang tải danh sách thẻ Flashcard học sinh đã ôn...'
+                      : 'Bài học này không chứa danh sách từ khóa cố định. Học sinh đã hoàn thành ôn tập theo ghi chú ở trên.'}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {flashcardList.map((card, idx) => {
-                      const lessonIdForSrs = assignment?.lessonId || lesson?.id || '';
-                      const srsMap = record.srsStates || studentSrs;
-                      const targetTermClean = card.term.trim().toLowerCase().replace(/\s+/g, '_');
-                      const directKey = lessonIdForSrs
-                        ? makeSrsCardKey(lessonIdForSrs, card.term)
-                        : '';
-                      let srsProg = directKey ? srsMap[directKey] : undefined;
-                      if (!srsProg) {
-                        const foundKey = Object.keys(srsMap).find((k) =>
-                          k.endsWith(`::${targetTermClean}`)
-                        );
-                        if (foundKey) {
-                          srsProg = srsMap[foundKey];
-                        }
-                      }
-
+                    {flashcardEntries.map((entry, idx) => {
+                      const card = entry.keyword;
+                      const srsProg = entry.srsProg;
                       const effectiveRating = srsProg?.lastRating;
                       const srsBucket = srsProg
                         ? classifySrsCardBucket(srsProg, today)
                         : 'new';
 
-                      const cardLang = card.ttsLang || ttsLang;
+                      const cardLang = entry.ttsLang;
 
                       const cardBorderClass =
                         effectiveRating === 'forgot' || srsBucket === 'struggling'
@@ -394,13 +389,13 @@ export function SubmissionDetailModal({
 
                       return (
                         <div
-                          key={idx}
+                          key={entry.key || idx}
                           className={`flex flex-col justify-between rounded-2xl border ${cardBorderClass} p-3.5 transition shadow-2xs`}
                         >
                           <div>
                             <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <span className="text-base font-extrabold text-slate-900 dark:text-white">
+                              <div className="min-w-0">
+                                <span className="text-base font-extrabold text-slate-900 dark:text-white break-words">
                                   {card.term}
                                 </span>
                                 {card.pronunciation && (
@@ -416,6 +411,21 @@ export function SubmissionDetailModal({
                                 nextReviewDate={srsProg?.nextReviewDate}
                               />
                             </div>
+
+                            {(entry.subject || entry.unitTitle) && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                {entry.subject && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">
+                                    {entry.subject}
+                                  </span>
+                                )}
+                                {entry.unitTitle && entry.unitTitle !== 'Chung' && (
+                                  <span className="truncate max-w-[160px]">
+                                    • {entry.unitTitle}
+                                  </span>
+                                )}
+                              </div>
+                            )}
 
                             <p className="mt-1 text-xs font-semibold text-brand-700 dark:text-brand-300">
                               {card.meaning}
