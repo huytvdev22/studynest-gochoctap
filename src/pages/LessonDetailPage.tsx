@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   Assignment,
+  ClassMember,
   Lesson,
   LessonKeyword,
   LessonNote,
@@ -41,6 +42,7 @@ import {
   getLessonTeacherNote,
   getStudentSrsStates,
   listAssignments,
+  listClassMembers,
   listLessons,
   saveAssignment,
   saveLessonWithTeacherNote,
@@ -70,9 +72,14 @@ export function LessonDetailPage() {
   const { user } = useAuth();
   const { studyClass, role, isInstructorOrOwner, isStudent } = useClassContext();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const studentQueryUid = searchParams.get('student') || '';
 
   const [lesson, setLesson] = useState<Lesson | null>(null);
   const [allLessons, setAllLessons] = useState<Lesson[]>([]);
+  const [students, setStudents] = useState<ClassMember[]>([]);
+  const [selectedSrsStudentUid, setSelectedSrsStudentUid] =
+    useState<string>(studentQueryUid);
   const [classAssignments, setClassAssignments] = useState<Assignment[]>([]);
   const [teacherNote, setTeacherNote] = useState<LessonNote | null>(null);
   const [noteDraft, setNoteDraft] = useState<string>('');
@@ -144,14 +151,32 @@ export function LessonDetailPage() {
 
       syncEditFormFromLesson(les);
 
-      // 2. Tải dữ liệu SRS cho học sinh (bọc try-catch riêng để không chặn hiển thị bài học)
+      // 2. Tải danh sách học sinh (nếu là giáo viên), SRS đúng theo học sinh đang theo dõi và nhiệm vụ
       try {
-        const [srs, asgs] = await Promise.all([
-          getStudentSrsStates(studyClass.id, user.uid),
+        const [asgs, mems] = await Promise.all([
           listAssignments(studyClass.id, user.uid, role),
+          isInstructorOrOwner ? listClassMembers(studyClass.id) : Promise.resolve([]),
         ]);
-        setSrsStates(srs);
         setClassAssignments(asgs);
+
+        const studentList = mems.filter((m) => m.role === 'student');
+        if (isInstructorOrOwner) {
+          setStudents(studentList);
+        }
+
+        const preferredUid = selectedSrsStudentUid || studentQueryUid;
+        const targetUid = isStudent
+          ? user.uid
+          : studentList.some((s) => s.uid === preferredUid)
+          ? preferredUid
+          : studentList[0]?.uid || user.uid;
+
+        if (isInstructorOrOwner && targetUid !== selectedSrsStudentUid) {
+          setSelectedSrsStudentUid(targetUid);
+        }
+
+        const srs = await getStudentSrsStates(studyClass.id, targetUid);
+        setSrsStates(srs);
       } catch (err) {
         console.warn('Lỗi lấy tiến độ SRS/Nhiệm vụ học sinh:', err);
       }
@@ -182,6 +207,9 @@ export function LessonDetailPage() {
     lessonId,
     user,
     isInstructorOrOwner,
+    isStudent,
+    selectedSrsStudentUid,
+    studentQueryUid,
     syncEditFormFromLesson,
   ]);
 
@@ -1075,14 +1103,41 @@ export function LessonDetailPage() {
                 Bộ thẻ Flashcard cần nhớ ({lesson.keywords.length} thẻ)
               </h2>
 
-              <button
-                type="button"
-                onClick={() => setShowFlashcardPlayer(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-brand-700"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                Mở chế độ Lật thẻ & Tự đánh giá
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {isInstructorOrOwner && students.length > 0 && (
+                  <select
+                    aria-label="Xem tiến độ SRS theo học sinh"
+                    value={selectedSrsStudentUid}
+                    onChange={(e) => {
+                      const nextUid = e.target.value;
+                      setSelectedSrsStudentUid(nextUid);
+                      const nextParams = new URLSearchParams(searchParams);
+                      if (nextUid) {
+                        nextParams.set('student', nextUid);
+                      } else {
+                        nextParams.delete('student');
+                      }
+                      setSearchParams(nextParams, { replace: true });
+                    }}
+                    className="rounded-xl border border-brand-300 bg-brand-50/70 px-3 py-1.5 text-xs font-bold text-brand-900 dark:border-brand-800 dark:bg-brand-950/40 dark:text-brand-200"
+                  >
+                    {students.map((st) => (
+                      <option key={st.uid} value={st.uid}>
+                        Học sinh: {st.displayName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowFlashcardPlayer(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-brand-700"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Mở chế độ Lật thẻ &amp; Tự đánh giá
+                </button>
+              </div>
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1258,10 +1313,17 @@ export function LessonDetailPage() {
           onClose={() => setShowFlashcardPlayer(false)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             try {
+              const targetUid = isStudent
+                ? user.uid
+                : selectedSrsStudentUid || user.uid;
+              const targetName = isStudent
+                ? user.displayName
+                : students.find((s) => s.uid === targetUid)?.displayName ||
+                  user.displayName;
               const merged = await saveStudentSrsStates({
                 classId: studyClass.id,
-                studentUid: user.uid,
-                studentName: user.displayName,
+                studentUid: targetUid,
+                studentName: targetName,
                 todayDateStr: todayStr,
                 srsStates: updatedSrsPatch,
               });

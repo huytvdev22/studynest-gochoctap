@@ -1630,43 +1630,40 @@ export function LessonsPage() {
                     const studyStats = getLessonStudyStats(lesson, srsStates);
                     const isCompleted = studyStats.status === 'completed';
                     const isInProgress = studyStats.status === 'in_progress';
+                    const lessonDetailTo =
+                      isInstructorOrOwner && selectedSrsStudentUid
+                        ? `/app/classes/${studyClass.id}/lessons/${lesson.id}?student=${encodeURIComponent(
+                            selectedSrsStudentUid
+                          )}`
+                        : `/app/classes/${studyClass.id}/lessons/${lesson.id}`;
 
                     return (
                       <div
                         key={lesson.id}
-                        className={`group flex flex-col justify-between gap-2.5 rounded-2xl border p-3.5 sm:p-4 shadow-2xs transition hover:shadow-xs ${
-                          isCompleted
-                            ? 'border-slate-200 bg-white hover:border-brand-400 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700'
-                            : isInProgress
-                            ? 'border-slate-200 bg-white hover:border-brand-400 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700'
-                            : 'border-slate-200 bg-white hover:border-brand-400 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700'
-                        }`}
+                        className="group flex flex-col justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-2xs transition hover:border-brand-400 hover:shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700"
                       >
                         {/* Hàng 1: Icon + Tên bài học + Trạng thái đã học Flashcard */}
                         <div className="flex items-start justify-between gap-2">
                           <Link
-                            to={`/app/classes/${studyClass.id}/lessons/${lesson.id}`}
+                            to={lessonDetailTo}
                             className="flex items-center gap-2.5 min-w-0 flex-1"
                           >
-                            {isCompleted ? (
-                              <span
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs"
-                                title={`Đã học xong toàn bộ ${studyStats.totalCards} thẻ Flashcard`}
-                              >
-                                <Check className="h-4 w-4 stroke-[3]" />
-                              </span>
-                            ) : isInProgress ? (
-                              <span
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
-                                title={`Đang học (${studyStats.studiedCardsCount}/${studyStats.totalCards} thẻ)`}
-                              >
-                                <BookOpen className="h-4 w-4" />
-                              </span>
-                            ) : (
-                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 transition group-hover:bg-brand-600 group-hover:text-white dark:bg-slate-800 dark:text-slate-300">
-                                <BookOpen className="h-4 w-4" />
-                              </span>
-                            )}
+                            <span
+                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                                isInProgress
+                                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : 'bg-slate-100 text-slate-600 group-hover:bg-brand-600 group-hover:text-white dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                              title={
+                                isCompleted
+                                  ? `Đã học ${studyStats.studiedCardsCount}/${studyStats.totalCards} thẻ`
+                                  : isInProgress
+                                  ? `Đang học (${studyStats.studiedCardsCount}/${studyStats.totalCards} thẻ)`
+                                  : undefined
+                              }
+                            >
+                              <BookOpen className="h-4 w-4" />
+                            </span>
                             <h3 className="text-sm font-extrabold text-slate-900 group-hover:text-brand-700 transition truncate dark:text-white dark:group-hover:text-brand-400">
                               {lesson.title}
                             </h3>
@@ -1778,12 +1775,8 @@ export function LessonsPage() {
                           </div>
 
                           <Link
-                            to={`/app/classes/${studyClass.id}/lessons/${lesson.id}`}
-                            className={`inline-flex items-center gap-1 text-xs font-bold transition ${
-                              isCompleted
-                                ? 'text-slate-600 hover:text-brand-700 dark:text-slate-400 dark:hover:text-brand-300'
-                                : 'text-slate-600 hover:text-brand-700 dark:text-slate-400 dark:hover:text-brand-300'
-                            }`}
+                            to={lessonDetailTo}
+                            className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 transition hover:text-brand-700 dark:text-slate-400 dark:hover:text-brand-300"
                           >
                             {isInstructorOrOwner ? (
                               <span>Chi tiết</span>
