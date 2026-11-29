@@ -108,7 +108,7 @@ export function ClassDashboardPage() {
   >({});
   const [todayTaskFilter, setTodayTaskFilter] = useState<
     'all' | 'pending' | 'completed'
-  >('all');
+  >('pending');
   const [tomorrowSessionTab, setTomorrowSessionTab] = useState<
     'all' | 'morning' | 'afternoon' | 'evening'
   >('all');
@@ -930,15 +930,17 @@ export function ClassDashboardPage() {
               ) : (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-3.5 text-center dark:border-slate-800 dark:bg-slate-800/40">
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {todayTaskFilter === 'completed'
+                    {todayTasks.length === 0
+                      ? autoSrsSummary.dueCards.length > 0
+                        ? 'Hôm nay chưa có bài tập mới nào, em hãy ôn bộ từ đến hạn phía trên nhé!'
+                        : 'Hôm nay chưa có bài học nào được chỉ định.'
+                      : todayTaskFilter === 'completed'
                       ? 'Chưa có bài học nào được hoàn thành hôm nay.'
                       : todayTaskFilter === 'pending'
                       ? 'Tuyệt vời! Không còn bài nào cần hoàn thành hôm nay.'
-                      : autoSrsSummary.dueCards.length > 0
-                      ? 'Hôm nay chưa có bài tập mới nào, em hãy ôn bộ từ đến hạn phía trên nhé!'
                       : 'Hôm nay chưa có bài học nào được chỉ định.'}
                   </p>
-                  {todayTaskFilter === 'all' && (
+                  {(todayTasks.length === 0 || todayTaskFilter === 'all') && (
                     <div className="mt-2 flex justify-center">
                       <Link
                         to={`/app/classes/${studyClass.id}/lessons`}
