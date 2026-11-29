@@ -799,6 +799,9 @@ Hy vọng thông tin này giúp ích cho bạn!`;
     });
     expect(scopedPrompt).toContain('"Everybody Up"');
     expect(scopedPrompt).toContain('"Unit 6: The Zoo"');
+    expect(scopedPrompt).toContain('1 THẺ = 1 Ý DUY NHẤT');
+    expect(scopedPrompt).toContain('CẤM đưa ký hiệu công thức');
+    expect(scopedPrompt).toContain('CẤM viết định nghĩa ngữ pháp hàn lâm');
 
     // Parse JSON khi AI không trả "subject"/"unitTitle" và người dùng cũng chưa chọn sẵn
     const omittedSubjectParse = parseFlashcardAiResponse(
