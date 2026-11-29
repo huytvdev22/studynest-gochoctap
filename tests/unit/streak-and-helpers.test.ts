@@ -33,6 +33,7 @@ import {
   getCurrentVersionInfo,
 } from '@/services/versionService';
 import {
+  appendQuizAttemptRecord,
   buildCurriculumSummaries,
   buildFlashcardAiPrompt,
   classifySrsCardBucket,
@@ -1115,6 +1116,68 @@ describe('Curriculum PDF Resource Helpers', () => {
     expect(docId1).toBe(docId2);
     expect(docId1.startsWith('cur_')).toBe(true);
     expect(docIdVi.includes('/')).toBe(false);
+  });
+});
+
+describe('Quiz Attempt History (Lưu các lần làm bài)', () => {
+  it('lưu nối tiếp Lần 1, Lần 2 kèm selectedAnswers mà không ghi đè mất lần trước', () => {
+    const afterFirst = appendQuizAttemptRecord({
+      newAttempt: {
+        submittedAt: '2026-11-29T14:00:00.000Z',
+        date: '2026-11-29',
+        score: 12,
+        total: 20,
+        selectedAnswers: { q1: 0, q2: 1 },
+      },
+    });
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0].attemptNumber).toBe(1);
+    expect(afterFirst[0].score).toBe(12);
+    expect(afterFirst[0].selectedAnswers).toEqual({ q1: 0, q2: 1 });
+
+    const afterSecond = appendQuizAttemptRecord({
+      existingAttempts: afterFirst,
+      newAttempt: {
+        submittedAt: '2026-11-29T14:05:00.000Z',
+        date: '2026-11-29',
+        score: 19,
+        total: 20,
+        selectedAnswers: { q1: 2, q2: 1 },
+      },
+    });
+    expect(afterSecond).toHaveLength(2);
+    expect(afterSecond[0].attemptNumber).toBe(1);
+    expect(afterSecond[0].score).toBe(12);
+    expect(afterSecond[1].attemptNumber).toBe(2);
+    expect(afterSecond[1].score).toBe(19);
+    expect(afterSecond[1].selectedAnswers).toEqual({ q1: 2, q2: 1 });
+  });
+
+  it('nâng cấp bản ghi cũ (legacyScore) thành Lần 1 trước khi nối Lần 2', () => {
+    const upgraded = appendQuizAttemptRecord({
+      legacyScore: 15,
+      legacyTotal: 20,
+      legacyDate: '2026-11-28',
+      newAttempt: {
+        submittedAt: '2026-11-29T14:10:00.000Z',
+        date: '2026-11-29',
+        score: 20,
+        total: 20,
+        selectedAnswers: { q1: 2 },
+      },
+    });
+    expect(upgraded).toHaveLength(2);
+    expect(upgraded[0]).toMatchObject({
+      attemptNumber: 1,
+      score: 15,
+      total: 20,
+      date: '2026-11-28',
+    });
+    expect(upgraded[1]).toMatchObject({
+      attemptNumber: 2,
+      score: 20,
+      total: 20,
+    });
   });
 });
 

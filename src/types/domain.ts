@@ -250,6 +250,15 @@ export interface Assignment {
   updatedAt: Timestamp;
 }
 
+export interface QuizAttemptRecord {
+  attemptNumber: number; // Lần 1, Lần 2...
+  submittedAt: string; // ISO string thời điểm nộp lần đó
+  date: string; // YYYY-MM-DD
+  score: number;
+  total: number;
+  selectedAnswers: Record<string, number>; // map question.id -> optionIndex (0..3)
+}
+
 export interface LearningRecord {
   id: string; // `${assignmentId}_${studentUid}` hoặc `session_${sessionId}_${studentUid}` hoặc `srs_${studentUid}`
   classId: string;
@@ -270,6 +279,8 @@ export interface LearningRecord {
   confirmedAt: Timestamp | null;
   quizScore?: number;
   quizTotal?: number;
+  selectedAnswers?: Record<string, number>;
+  quizAttempts?: QuizAttemptRecord[];
   srsStates?: Record<string, SrsCardProgress>;
   createdAt: Timestamp;
   updatedAt: Timestamp;

@@ -31,6 +31,7 @@ import type {
   LessonKeyword,
   LessonNote,
   LessonStatus,
+  QuizAttemptRecord,
   QuizQuestion,
   ScheduleException,
   ScheduleItem,
@@ -53,6 +54,7 @@ import {
   normalizeJoinCode,
 } from '@/lib/crypto';
 import { DEFAULT_CLASS_TIMEZONE } from '@/lib/date';
+import { appendQuizAttemptRecord } from '@/lib/studyAiAndSrs';
 import { loadDemoState, saveDemoState } from './demoStore';
 
 export async function ensureUserProfile(user: {
@@ -1350,14 +1352,42 @@ export async function submitStudentCompletion(params: {
   studentNote: string;
   quizScore?: number;
   quizTotal?: number;
+  selectedAnswers?: Record<string, number>;
+  submittedAtIso?: string;
   srsStates?: Record<string, SrsCardProgress>;
 }): Promise<LearningRecord> {
   const now = Timestamp.now();
+  const submittedAtIso = params.submittedAtIso || new Date().toISOString();
   const recordId = params.customRecordId
     ? params.customRecordId
     : params.assignmentId
     ? `${params.assignmentId}_${params.studentUid}`
     : `session_${params.sessionId || params.date}_${params.studentUid}`;
+
+  const buildNextAttempts = (
+    existing?: LearningRecord
+  ): QuizAttemptRecord[] | undefined => {
+    if (params.quizScore === undefined || params.quizTotal === undefined) {
+      return existing?.quizAttempts;
+    }
+    return appendQuizAttemptRecord({
+      existingAttempts: existing?.quizAttempts,
+      legacyScore: existing?.quizScore,
+      legacyTotal: existing?.quizTotal,
+      legacyDate: existing?.date,
+      legacySubmittedAtIso: existing?.submittedAt?.toDate?.()?.toISOString(),
+      legacySelectedAnswers: existing?.selectedAnswers,
+      newAttempt: {
+        submittedAt: submittedAtIso,
+        date: params.date,
+        score: params.quizScore,
+        total: params.quizTotal,
+        selectedAnswers: params.selectedAnswers || {},
+      },
+    });
+  };
+
+  const initialAttempts = buildNextAttempts(undefined);
 
   const record: LearningRecord = {
     id: recordId,
@@ -1379,6 +1409,8 @@ export async function submitStudentCompletion(params: {
     confirmedAt: null,
     ...(params.quizScore !== undefined ? { quizScore: params.quizScore } : {}),
     ...(params.quizTotal !== undefined ? { quizTotal: params.quizTotal } : {}),
+    ...(params.selectedAnswers ? { selectedAnswers: params.selectedAnswers } : {}),
+    ...(initialAttempts ? { quizAttempts: initialAttempts } : {}),
     ...(params.srsStates ? { srsStates: params.srsStates } : {}),
     createdAt: now,
     updatedAt: now,
@@ -1397,8 +1429,10 @@ export async function submitStudentCompletion(params: {
       params.srsStates || existing?.srsStates
         ? { ...(existing?.srsStates || {}), ...(params.srsStates || {}) }
         : undefined;
+    const nextAttempts = buildNextAttempts(existing);
     const savedRecord: LearningRecord = {
       ...record,
+      ...(nextAttempts ? { quizAttempts: nextAttempts } : {}),
       ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
     };
     state.learningRecords[params.classId][recordId] = savedRecord;
@@ -1415,6 +1449,7 @@ export async function submitStudentCompletion(params: {
       params.srsStates || existing.srsStates
         ? { ...(existing.srsStates || {}), ...(params.srsStates || {}) }
         : undefined;
+    const nextAttempts = buildNextAttempts(existing);
     await updateDoc(ref, {
       studentStatus: 'submitted',
       studentNote: record.studentNote,
@@ -1422,11 +1457,14 @@ export async function submitStudentCompletion(params: {
       updatedAt: now,
       ...(params.quizScore !== undefined ? { quizScore: params.quizScore } : {}),
       ...(params.quizTotal !== undefined ? { quizTotal: params.quizTotal } : {}),
+      ...(params.selectedAnswers ? { selectedAnswers: params.selectedAnswers } : {}),
+      ...(nextAttempts ? { quizAttempts: nextAttempts } : {}),
       ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
     });
     return {
       ...existing,
       ...record,
+      ...(nextAttempts ? { quizAttempts: nextAttempts } : {}),
       ...(mergedSrsStates ? { srsStates: mergedSrsStates } : {}),
     };
   }

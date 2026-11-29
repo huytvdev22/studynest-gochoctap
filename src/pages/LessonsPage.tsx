@@ -85,6 +85,7 @@ import {
 } from '@/components/study/InteractiveStudyModals';
 import { EmptyState } from '@/components/ui/ThemeBadges';
 import { CurriculumResourcesModal } from '@/components/study/CurriculumResourcesModal';
+import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
 
 export function LessonsPage() {
   const { user } = useAuth();
@@ -168,6 +169,10 @@ export function LessonsPage() {
   const [editingQuizAssignment, setEditingQuizAssignment] =
     useState<Assignment | null>(null);
   const [activeQuizTask, setActiveQuizTask] = useState<Assignment | null>(null);
+  const [viewingQuizHistory, setViewingQuizHistory] = useState<{
+    record: LearningRecord;
+    quiz: Assignment;
+  } | null>(null);
   const [records, setRecords] = useState<LearningRecord[]>([]);
   const [assignQuizToday, setAssignQuizToday] = useState<boolean>(true);
   const [addingQuizTodayId, setAddingQuizTodayId] = useState<string | null>(
@@ -1518,11 +1523,28 @@ export function LessonsPage() {
                         {/* Góc nhìn HỌC SINH */}
                         {isStudent && (
                           studentQuizRecord ? (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                                 <CheckCircle2 className="h-3 w-3 text-emerald-600" />
                                 Đã nộp: {studentQuizRecord.quizScore !== undefined ? `${studentQuizRecord.quizScore}/${studentQuizRecord.quizTotal || unitQuiz.quizQuestions?.length} điểm` : 'Đã làm'}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setViewingQuizHistory({
+                                    record: studentQuizRecord,
+                                    quiz: unitQuiz,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                              >
+                                <Eye className="h-3 w-3" />
+                                Xem lại
+                                {studentQuizRecord.quizAttempts &&
+                                studentQuizRecord.quizAttempts.length > 1
+                                  ? ` (${studentQuizRecord.quizAttempts.length} lần)`
+                                  : ''}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setActiveQuizTask(unitQuiz)}
@@ -2761,50 +2783,83 @@ export function LessonsPage() {
       {/* ===================================================================== */}
       {/* MODAL 3: HỌC SINH & GIÁO VIÊN LÀM BÀI TRẮC NGHIỆM TRỰC TIẾP          */}
       {/* ===================================================================== */}
-      {activeQuizTask && activeQuizTask.quizQuestions && (
-        <QuizTakeModal
-          title={activeQuizTask.title}
-          subject={activeQuizTask.subject || 'Giáo trình'}
-          unitTitle={activeQuizTask.unitTitle}
-          ttsLang={activeQuizTask.ttsLang}
-          questions={activeQuizTask.quizQuestions}
-          lessons={lessons}
-          srsStates={srsStates}
-          todayStr={todayStr}
-          onClose={() => setActiveQuizTask(null)}
-          onSubmitQuizResult={async ({
-            score,
-            total,
-            studentNote,
-            updatedSrsPatch,
-          }) => {
-            const currentTask = activeQuizTask;
-            setActiveQuizTask(null);
-            if (Object.keys(updatedSrsPatch).length > 0) {
-              await saveStudentSrsStates({
-                classId: studyClass.id,
-                studentUid: user.uid,
-                studentName: user.displayName,
-                todayDateStr: todayStr,
-                srsStates: updatedSrsPatch,
-              });
-            }
-            await submitStudentCompletion({
-              classId: studyClass.id,
-              studentUid: user.uid,
-              studentName: user.displayName,
-              type: 'assignment',
-              assignmentId: currentTask.id,
-              sessionId: currentTask.sessionId,
-              title: currentTask.title,
-              date: todayStr,
+      {activeQuizTask && activeQuizTask.quizQuestions && (() => {
+        const existingQuizRec = isStudent
+          ? records.find(
+              (r) => r.assignmentId === activeQuizTask.id && r.studentUid === user.uid
+            )
+          : undefined;
+        const isQuizConfirmed = existingQuizRec?.instructorStatus === 'confirmed';
+        const attemptsCount = Array.isArray(existingQuizRec?.quizAttempts)
+          ? existingQuizRec.quizAttempts.length
+          : typeof existingQuizRec?.quizScore === 'number'
+          ? 1
+          : 0;
+
+        return (
+          <QuizTakeModal
+            title={activeQuizTask.title}
+            subject={activeQuizTask.subject || 'Giáo trình'}
+            unitTitle={activeQuizTask.unitTitle}
+            ttsLang={activeQuizTask.ttsLang}
+            questions={activeQuizTask.quizQuestions}
+            lessons={lessons}
+            srsStates={srsStates}
+            todayStr={todayStr}
+            isPreviewMode={isInstructorOrOwner}
+            isAlreadyConfirmed={isQuizConfirmed}
+            existingAttemptsCount={attemptsCount}
+            onClose={() => setActiveQuizTask(null)}
+            onSubmitQuizResult={async ({
+              score,
+              total,
               studentNote,
-              quizScore: score,
-              quizTotal: total,
-              srsStates: updatedSrsPatch,
-            });
-            await loadData();
-          }}
+              selectedAnswers,
+              updatedSrsPatch,
+            }) => {
+              const currentTask = activeQuizTask;
+              if (Object.keys(updatedSrsPatch).length > 0) {
+                await saveStudentSrsStates({
+                  classId: studyClass.id,
+                  studentUid: user.uid,
+                  studentName: user.displayName,
+                  todayDateStr: todayStr,
+                  srsStates: updatedSrsPatch,
+                });
+              }
+              if (isStudent && !isQuizConfirmed) {
+                await submitStudentCompletion({
+                  classId: studyClass.id,
+                  studentUid: user.uid,
+                  studentName: user.displayName,
+                  type: 'assignment',
+                  assignmentId: currentTask.id,
+                  sessionId: currentTask.sessionId,
+                  title: currentTask.title,
+                  date: todayStr,
+                  studentNote,
+                  quizScore: score,
+                  quizTotal: total,
+                  selectedAnswers,
+                  srsStates: updatedSrsPatch,
+                });
+              }
+              await loadData();
+            }}
+          />
+        );
+      })()}
+
+      {/* Học sinh xem lại lịch sử các lần làm bài kiểm tra */}
+      {viewingQuizHistory && studyClass && (
+        <SubmissionDetailModal
+          record={viewingQuizHistory.record}
+          studyClass={studyClass}
+          assignment={viewingQuizHistory.quiz}
+          lesson={null}
+          student={null}
+          isInstructorOrOwner={false}
+          onClose={() => setViewingQuizHistory(null)}
         />
       )}
 

@@ -11,6 +11,7 @@ import {
   Turtle,
   Volume2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/ModalPortal';
 import { UserAvatar } from '@/components/ui/ThemeBadges';
@@ -19,6 +20,7 @@ import type {
   ClassMember,
   LearningRecord,
   Lesson,
+  QuizAttemptRecord,
   QuizQuestion,
   SrsCardProgress,
   StudyClass,
@@ -105,6 +107,32 @@ export function SubmissionDetailModal({
   // Lấy danh sách câu hỏi trắc nghiệm từ assignment
   const quizQuestions: QuizQuestion[] = assignment?.quizQuestions || [];
 
+  // Danh sách các lần làm bài (tương thích cả bản ghi cũ chưa có quizAttempts)
+  const quizAttempts: QuizAttemptRecord[] =
+    Array.isArray(record.quizAttempts) && record.quizAttempts.length > 0
+      ? record.quizAttempts
+      : typeof record.quizScore === 'number'
+      ? [
+          {
+            attemptNumber: 1,
+            submittedAt:
+              record.submittedAt?.toDate?.()?.toISOString() ||
+              `${record.date}T00:00:00.000Z`,
+            date: record.date,
+            score: record.quizScore,
+            total: record.quizTotal || quizQuestions.length || 1,
+            selectedAnswers: record.selectedAnswers || {},
+          },
+        ]
+      : [];
+
+  const [selectedAttemptIdx, setSelectedAttemptIdx] = useState<number>(
+    Math.max(0, quizAttempts.length - 1)
+  );
+  const [quizQuestionFilter, setQuizQuestionFilter] = useState<'all' | 'wrong'>(
+    'all'
+  );
+
   // Load SRS của học sinh này nếu là bài Flashcard
   useEffect(() => {
     if (!isFlashcard || !record.studentUid || !studyClass.id) return;
@@ -131,13 +159,49 @@ export function SubmissionDetailModal({
 
   const isPending = record.instructorStatus === 'unverified';
 
-  // Tính tỷ lệ điểm Quiz nếu có
-  const quizScore = record.quizScore;
-  const quizTotal = record.quizTotal || quizQuestions.length;
+  const activeAttempt =
+    quizAttempts[selectedAttemptIdx] || quizAttempts[quizAttempts.length - 1];
+  const activeSelectedAnswers = activeAttempt?.selectedAnswers || {};
+  const hasRecordedSelections = Object.keys(activeSelectedAnswers).length > 0;
+
+  // Tính tỷ lệ điểm Quiz theo lần đang xem
+  const quizScore = activeAttempt ? activeAttempt.score : record.quizScore;
+  const quizTotal =
+    activeAttempt?.total || record.quizTotal || quizQuestions.length;
   const quizPercentage =
     typeof quizScore === 'number' && quizTotal > 0
       ? Math.round((quizScore / quizTotal) * 100)
       : null;
+
+  const wrongQuestionsCount = hasRecordedSelections
+    ? quizQuestions.filter((q) => {
+        const chosen = activeSelectedAnswers[q.id];
+        return chosen === undefined || chosen !== q.correctIndex;
+      }).length
+    : 0;
+
+  const displayedQuizQuestions =
+    quizQuestionFilter === 'wrong' && hasRecordedSelections
+      ? quizQuestions.filter((q) => {
+          const chosen = activeSelectedAnswers[q.id];
+          return chosen === undefined || chosen !== q.correctIndex;
+        })
+      : quizQuestions;
+
+  const formatAttemptTime = (iso: string) => {
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return new Intl.DateTimeFormat('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        day: '2-digit',
+        month: '2-digit',
+      }).format(d);
+    } catch {
+      return '';
+    }
+  };
 
   return (
     <ModalDialog
@@ -238,12 +302,70 @@ export function SubmissionDetailModal({
             {/* PHẦN 1: BÀI TRẮC NGHIỆM */}
             {isQuiz && (
               <div className="space-y-4">
-                {/* Thống kê điểm số */}
+                {/* Bộ chuyển đổi giữa các lần làm bài (Attempt Switcher) */}
+                {quizAttempts.length > 0 && (
+                  <div className="rounded-2xl border border-violet-200/80 bg-white p-3.5 dark:border-violet-900/60 dark:bg-slate-900 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        Lịch sử các lần làm bài ({quizAttempts.length} lần)
+                      </span>
+                      {quizAttempts.length > 1 && (
+                        <span className="text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                          Tiến bộ: Lần 1 ({quizAttempts[0].score}/{quizAttempts[0].total}) → Lần {quizAttempts[quizAttempts.length - 1].attemptNumber} ({quizAttempts[quizAttempts.length - 1].score}/{quizAttempts[quizAttempts.length - 1].total})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {quizAttempts.map((att, idx) => {
+                        const pct = Math.round(
+                          (att.score / (att.total || 1)) * 100
+                        );
+                        const isSelected = idx === selectedAttemptIdx;
+                        return (
+                          <button
+                            key={att.attemptNumber}
+                            type="button"
+                            onClick={() => setSelectedAttemptIdx(idx)}
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                              isSelected
+                                ? 'border-violet-600 bg-violet-600 text-white shadow-2xs'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-violet-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <span>Lần {att.attemptNumber}</span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                isSelected
+                                  ? 'bg-white/20 text-white'
+                                  : pct >= 80
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                  : pct >= 50
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                              }`}
+                            >
+                              {att.score}/{att.total} ({pct}%)
+                            </span>
+                            {att.submittedAt && (
+                              <span className="text-[10px] opacity-75">
+                                {formatAttemptTime(att.submittedAt)}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Thống kê điểm số của lần đang xem */}
                 {typeof quizScore === 'number' && (
                   <div className="rounded-2xl border border-violet-200 bg-violet-50/40 p-4 dark:border-violet-900/50 dark:bg-violet-950/20">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
-                        Điểm bài kiểm tra
+                        {activeAttempt
+                          ? `Điểm Lần ${activeAttempt.attemptNumber}`
+                          : 'Điểm bài kiểm tra'}
                       </span>
                       <span className="text-base font-black text-violet-800 dark:text-violet-200">
                         {quizScore} / {quizTotal} câu đúng ({quizPercentage}%)
@@ -267,81 +389,164 @@ export function SubmissionDetailModal({
 
                 {/* Danh sách các câu hỏi trong đề */}
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
-                    Đề bài & Đáp án chi tiết ({quizQuestions.length} câu)
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Chi tiết câu trả lời ({quizQuestions.length} câu)
+                    </h3>
+                    {hasRecordedSelections && quizQuestions.length > 0 && (
+                      <div className="inline-flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setQuizQuestionFilter('all')}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                            quizQuestionFilter === 'all'
+                              ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Tất cả ({quizQuestions.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQuizQuestionFilter('wrong')}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                            quizQuestionFilter === 'wrong'
+                              ? 'bg-white text-rose-700 shadow-2xs dark:bg-slate-900 dark:text-rose-300'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Câu làm sai ({wrongQuestionsCount})
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   {quizQuestions.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
                       Đề trắc nghiệm này không lưu kèm bộ câu hỏi chi tiết. Kết quả bài làm được ghi nhận theo điểm số báo cáo ở trên.
                     </div>
+                  ) : displayedQuizQuestions.length === 0 ? (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-6 text-center text-xs font-bold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
+                      Không có câu nào làm sai ở Lần {activeAttempt?.attemptNumber || 1} — học sinh làm đúng 100%!
+                    </div>
                   ) : (
                     <div className="space-y-3">
-                      {quizQuestions.map((q, qIdx) => (
-                        <div
-                          key={q.id || qIdx}
-                          className="rounded-2xl border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-850"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="font-bold text-slate-900 dark:text-white text-sm">
-                              <span className="text-violet-600 dark:text-violet-400 mr-1.5">
-                                Câu {qIdx + 1}:
-                              </span>
-                              {q.question}
-                            </div>
-                            {q.relatedTerm && (
-                              <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                {q.relatedTerm}
-                              </span>
-                            )}
-                          </div>
+                      {displayedQuizQuestions.map((q) => {
+                        const originalIdx = quizQuestions.findIndex(
+                          (orig) => orig.id === q.id
+                        );
+                        const qNumber = originalIdx >= 0 ? originalIdx + 1 : 1;
+                        const chosenIdx = activeSelectedAnswers[q.id];
+                        const hasChosen = chosenIdx !== undefined;
+                        const studentAnsweredCorrectly =
+                          hasChosen && chosenIdx === q.correctIndex;
 
-                          {/* 4 phương án */}
-                          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {q.options.map((opt, optIdx) => {
-                              const isCorrect = optIdx === q.correctIndex;
-                              const optLetter = String.fromCharCode(65 + optIdx); // A, B, C, D
-                              return (
-                                <div
-                                  key={optIdx}
-                                  className={`flex items-center gap-2 rounded-xl border p-2.5 transition ${
-                                    isCorrect
-                                      ? 'border-emerald-400 bg-emerald-50/80 font-bold text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200'
-                                      : 'border-slate-200 bg-slate-50/50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300'
-                                  }`}
-                                >
+                        return (
+                          <div
+                            key={q.id || qNumber}
+                            className={`rounded-2xl border p-4 text-xs ${
+                              hasRecordedSelections && hasChosen
+                                ? studentAnsweredCorrectly
+                                  ? 'border-emerald-200 bg-white dark:border-emerald-900/50 dark:bg-slate-850'
+                                  : 'border-rose-200 bg-rose-50/20 dark:border-rose-900/60 dark:bg-rose-950/10'
+                                : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-850'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="font-bold text-slate-900 dark:text-white text-sm">
+                                <span className="text-violet-600 dark:text-violet-400 mr-1.5">
+                                  Câu {qNumber}:
+                                </span>
+                                {q.question}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {hasRecordedSelections && hasChosen && (
                                   <span
-                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                                      isCorrect
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                      studentAnsweredCorrectly
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                        : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
                                     }`}
                                   >
-                                    {optLetter}
+                                    {studentAnsweredCorrectly ? (
+                                      <>
+                                        <CheckCircle2 className="h-3 w-3" />
+                                        Chọn {String.fromCharCode(65 + chosenIdx)} • Đúng
+                                      </>
+                                    ) : (
+                                      <>
+                                        <XCircle className="h-3 w-3" />
+                                        Chọn {String.fromCharCode(65 + chosenIdx)} • Sai
+                                      </>
+                                    )}
                                   </span>
-                                  <span className="flex-1">{opt}</span>
-                                  {isCorrect && (
-                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400">
-                                      <CheckCircle2 className="h-3.5 w-3.5" />
-                                      Đúng
-                                    </span>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          {/* Giải thích câu hỏi */}
-                          {q.explanation && (
-                            <div className="mt-2.5 rounded-xl bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:bg-slate-900 dark:text-slate-400">
-                              <span className="font-bold text-slate-700 dark:text-slate-300">
-                                Giải thích:{' '}
-                              </span>
-                              {q.explanation}
+                                )}
+                                {q.relatedTerm && (
+                                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    {q.relatedTerm}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                          )}
-                        </div>
-                      ))}
+
+                            {/* 4 phương án */}
+                            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {q.options.map((opt, optIdx) => {
+                                const isCorrect = optIdx === q.correctIndex;
+                                const isStudentPick = hasChosen && chosenIdx === optIdx;
+                                const optLetter = String.fromCharCode(65 + optIdx);
+                                return (
+                                  <div
+                                    key={optIdx}
+                                    className={`flex items-center gap-2 rounded-xl border p-2.5 transition ${
+                                      isCorrect
+                                        ? 'border-emerald-400 bg-emerald-50/80 font-bold text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                        : isStudentPick
+                                        ? 'border-rose-400 bg-rose-50/90 font-bold text-rose-900 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-200'
+                                        : 'border-slate-200 bg-slate-50/50 text-slate-700 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                                        isCorrect
+                                          ? 'bg-emerald-600 text-white'
+                                          : isStudentPick
+                                          ? 'bg-rose-600 text-white'
+                                          : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                                      }`}
+                                    >
+                                      {optLetter}
+                                    </span>
+                                    <span className="flex-1">{opt}</span>
+                                    {isCorrect && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        {isStudentPick ? 'Em chọn (Đúng)' : 'Đáp án đúng'}
+                                      </span>
+                                    )}
+                                    {!isCorrect && isStudentPick && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-rose-700 dark:text-rose-400">
+                                        <XCircle className="h-3.5 w-3.5" />
+                                        Em chọn (Sai)
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* Giải thích câu hỏi */}
+                            {q.explanation && (
+                              <div className="mt-2.5 rounded-xl bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:bg-slate-900 dark:text-slate-400">
+                                <span className="font-bold text-slate-700 dark:text-slate-300">
+                                  Giải thích:{' '}
+                                </span>
+                                {q.explanation}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

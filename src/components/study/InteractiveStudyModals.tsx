@@ -866,6 +866,9 @@ export function QuizTakeModal({
   lessons,
   srsStates,
   todayStr,
+  isPreviewMode = false,
+  isAlreadyConfirmed = false,
+  existingAttemptsCount = 0,
   onClose,
   onSubmitQuizResult,
 }: {
@@ -877,11 +880,15 @@ export function QuizTakeModal({
   lessons: Lesson[];
   srsStates: Record<string, SrsCardProgress>;
   todayStr: string;
+  isPreviewMode?: boolean;
+  isAlreadyConfirmed?: boolean;
+  existingAttemptsCount?: number;
   onClose: () => void;
   onSubmitQuizResult: (params: {
     score: number;
     total: number;
     studentNote: string;
+    selectedAnswers: Record<string, number>;
     updatedSrsPatch: Record<string, SrsCardProgress>;
   }) => Promise<void>;
 }) {
@@ -890,6 +897,8 @@ export function QuizTakeModal({
   >({});
   const [isEvaluated, setIsEvaluated] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [savedAttemptsInSession, setSavedAttemptsInSession] = useState<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const effectiveTtsLang = inferDefaultTtsLang(subject, ttsLang);
@@ -906,26 +915,21 @@ export function QuizTakeModal({
     (correctCount / (questions.length || 1)) * 100
   );
 
-  const handleEvaluate = () => {
-    if (!isAllAnswered) return;
-    setIsEvaluated(true);
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
-
   const handleRetake = () => {
     setSelectedAnswers({});
     setIsEvaluated(false);
+    setSubmitError(null);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const handleSubmitResult = async () => {
+  const handleEvaluateAndSubmit = async () => {
+    if (!isAllAnswered || submitting) return;
     setSubmitting(true);
+    setSubmitError(null);
     try {
-      // Tự động cập nhật Đường cong quên lãng (SRS) dựa trên câu trả lời Đúng / Sai
+      // Tự động cập nhật Đường cong quên lãng (SRS) dựa trên câu trả lời Đúng / Sai của đúng lần làm này
       const srsPatch: Record<string, SrsCardProgress> = {};
       const wrongTerms: string[] = [];
 
@@ -979,16 +983,28 @@ export function QuizTakeModal({
           : ' • Làm đúng toàn bộ!';
       const studentNote = `Kết quả trắc nghiệm: ${correctCount}/${questions.length} câu đúng (${scorePercentage}%)${wrongSummary}`;
 
-      await onSubmitQuizResult({
-        score: correctCount,
-        total: questions.length,
-        studentNote,
-        updatedSrsPatch: srsPatch,
-      });
+      if (!isPreviewMode) {
+        await onSubmitQuizResult({
+          score: correctCount,
+          total: questions.length,
+          studentNote,
+          selectedAnswers: { ...selectedAnswers },
+          updatedSrsPatch: srsPatch,
+        });
+        setSavedAttemptsInSession((prev) => prev + 1);
+      }
 
-      onClose();
+      setIsEvaluated(true);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err) {
       console.error('Lỗi khi nộp bài trắc nghiệm:', err);
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Không thể lưu kết quả bài làm. Vui lòng thử lại!'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -1058,14 +1074,18 @@ export function QuizTakeModal({
             ref={scrollContainerRef}
             className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-5 space-y-5"
           >
-            {/* Banner kết quả khi đã chấm điểm */}
+            {/* Banner kết quả khi đã nộp & chấm điểm */}
             {isEvaluated && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5 shadow-xs dark:border-emerald-900/60 dark:bg-emerald-950/40">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                   <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      Kết quả làm bài
+                      {isPreviewMode
+                        ? 'Kết quả làm thử (Xem trước)'
+                        : isAlreadyConfirmed
+                        ? 'Kết quả ôn luyện thêm (Bài đã được duyệt sao)'
+                        : `Đã ghi nhận bài nộp Lần ${existingAttemptsCount + savedAttemptsInSession}`}
                     </div>
                     <div className="text-2xl font-black text-slate-900 dark:text-white">
                       {correctCount} / {questions.length} câu đúng{' '}
@@ -1080,7 +1100,7 @@ export function QuizTakeModal({
                         ? 'Rất tốt! Em đã nắm vững hầu hết kiến thức của bài.'
                         : scorePercentage >= 50
                         ? 'Khá tốt! Hãy xem lại các câu chưa đúng bên dưới để nhớ sâu hơn nhé.'
-                        : 'Hãy xem lại lời giải thích bên dưới hoặc làm lại bài để cải thiện điểm số nhé.'}
+                        : 'Hãy xem lại lời giải thích bên dưới hoặc bấm làm lại để cải thiện điểm số nhé.'}
                     </p>
                   </div>
 
@@ -1092,16 +1112,15 @@ export function QuizTakeModal({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition"
                     >
                       <RotateCw className="h-4 w-4" />
-                      Làm lại bài
+                      Làm lại lần nữa
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleSubmitResult()}
-                      disabled={submitting}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-700 disabled:opacity-50 transition"
+                      onClick={onClose}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-700 transition"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      {submitting ? 'Đang nộp...' : 'Nộp bài & Lưu kết quả'}
+                      Hoàn tất &amp; Đóng
                     </button>
                   </div>
                 </div>
@@ -1283,14 +1302,21 @@ export function QuizTakeModal({
           </div>
 
           {/* Footer Modal - Cố định ở đáy (Sticky/Fixed Footer) */}
-          <div className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-5 sm:px-6 py-3.5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 z-10">
+          <div className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-5 sm:px-6 py-3.5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 z-10 space-y-2">
+            {submitError && (
+              <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                {submitError}
+              </div>
+            )}
             {!isEvaluated ? (
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                 <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
                   {isAllAnswered ? (
                     <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
                       <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                      Đã chọn đủ {questions.length}/{questions.length} câu! Em có thể chấm điểm ngay.
+                      {isPreviewMode
+                        ? `Đã chọn đủ ${questions.length}/${questions.length} câu! Bấm để xem kết quả.`
+                        : `Đã chọn đủ ${questions.length}/${questions.length} câu! Bấm nộp bài để chấm điểm & lưu lần làm này.`}
                     </span>
                   ) : (
                     <span>
@@ -1303,17 +1329,21 @@ export function QuizTakeModal({
                 </div>
                 <button
                   type="button"
-                  disabled={!isAllAnswered}
-                  onClick={handleEvaluate}
+                  disabled={!isAllAnswered || submitting}
+                  onClick={() => void handleEvaluateAndSubmit()}
                   title={
                     !isAllAnswered
-                      ? `Em cần trả lời tất cả ${questions.length} câu trước khi chấm điểm (còn ${remainingCount} câu)`
-                      : 'Bấm để chấm điểm và xem giải thích chi tiết'
+                      ? `Em cần trả lời tất cả ${questions.length} câu trước khi nộp bài (còn ${remainingCount} câu)`
+                      : 'Nộp bài, chấm điểm và lưu lại lịch sử làm bài'
                   }
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  Chấm điểm & Xem kết quả
+                  {submitting
+                    ? 'Đang lưu kết quả...'
+                    : isPreviewMode
+                    ? 'Chấm điểm & Xem kết quả'
+                    : 'Nộp bài & Chấm điểm'}
                 </button>
               </div>
             ) : (
@@ -1325,16 +1355,15 @@ export function QuizTakeModal({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 active:scale-95 transition disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <RotateCw className="h-4 w-4" />
-                  Làm lại bài kiểm tra
+                  Làm lại lần nữa
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleSubmitResult()}
-                  disabled={submitting}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-50"
+                  onClick={onClose}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  {submitting ? 'Đang nộp bài...' : 'Nộp bài & Lưu kết quả'}
+                  Hoàn tất &amp; Đóng
                 </button>
               </div>
             )}

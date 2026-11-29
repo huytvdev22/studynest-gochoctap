@@ -1,6 +1,7 @@
 import type {
   Lesson,
   LessonKeyword,
+  QuizAttemptRecord,
   QuizQuestion,
   SrsCardProgress,
   SrsMemoryLevel,
@@ -1103,6 +1104,69 @@ export function shouldShowQuizOptionAudio(
   if (!effectiveTtsLang || !clean) return false;
   if (effectiveTtsLang === 'vi-VN') return true;
   return !isVietnameseText(clean);
+}
+
+/**
+ * Nối thêm một lượt làm bài trắc nghiệm (`QuizAttemptRecord`) vào lịch sử làm bài của học sinh,
+ * đồng thời tương thích ngược với các bản ghi cũ trước đây chỉ lưu `quizScore`/`quizTotal` đơn lẻ.
+ */
+export function appendQuizAttemptRecord(params: {
+  existingAttempts?: QuizAttemptRecord[];
+  legacyScore?: number;
+  legacyTotal?: number;
+  legacyDate?: string;
+  legacySubmittedAtIso?: string;
+  legacySelectedAnswers?: Record<string, number>;
+  newAttempt: {
+    submittedAt: string;
+    date: string;
+    score: number;
+    total: number;
+    selectedAnswers: Record<string, number>;
+  };
+  maxAttempts?: number;
+}): QuizAttemptRecord[] {
+  const {
+    existingAttempts,
+    legacyScore,
+    legacyTotal,
+    legacyDate,
+    legacySubmittedAtIso,
+    legacySelectedAnswers,
+    newAttempt,
+    maxAttempts = 20,
+  } = params;
+
+  const baseList: QuizAttemptRecord[] = Array.isArray(existingAttempts)
+    ? [...existingAttempts]
+    : typeof legacyScore === 'number' && typeof legacyTotal === 'number'
+    ? [
+        {
+          attemptNumber: 1,
+          submittedAt:
+            legacySubmittedAtIso || `${legacyDate || newAttempt.date}T00:00:00.000Z`,
+          date: legacyDate || newAttempt.date,
+          score: legacyScore,
+          total: legacyTotal,
+          selectedAnswers: legacySelectedAnswers || {},
+        },
+      ]
+    : [];
+
+  const nextNumber =
+    (baseList[baseList.length - 1]?.attemptNumber || baseList.length) + 1;
+
+  return [
+    ...baseList,
+    {
+      attemptNumber: nextNumber,
+      submittedAt: newAttempt.submittedAt,
+      date: newAttempt.date,
+      score: newAttempt.score,
+      total: newAttempt.total,
+      selectedAnswers: newAttempt.selectedAnswers || {},
+    },
+  ].slice(-maxAttempts);
 }
 
 

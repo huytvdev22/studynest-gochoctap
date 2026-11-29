@@ -640,15 +640,34 @@ export function SessionsAndTasksPage() {
                           )}
                         {task.taskType === 'quiz' &&
                           (task.quizQuestions?.length || 0) > 0 && (
-                            <div className="mt-2">
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => setActiveQuizTask(task)}
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
                               >
                                 <ClipboardCheck className="h-3.5 w-3.5" />
-                                Làm bài trắc nghiệm ({task.quizQuestions?.length} câu)
+                                {myRecord
+                                  ? `Làm lại trắc nghiệm (${task.quizQuestions?.length} câu)`
+                                  : `Làm bài trắc nghiệm (${task.quizQuestions?.length} câu)`}
                               </button>
+                              {isStudent && myRecord && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setViewingRecord(myRecord);
+                                    setViewingTask(task);
+                                    setViewingStudent(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  Xem lại bài làm
+                                  {myRecord.quizAttempts && myRecord.quizAttempts.length > 1
+                                    ? ` (${myRecord.quizAttempts.length} lần)`
+                                    : ''}
+                                </button>
+                              )}
                             </div>
                           )}
                       </div>
@@ -995,60 +1014,78 @@ export function SessionsAndTasksPage() {
       )}
 
       {/* Modal làm Bài kiểm tra Trắc nghiệm được giao */}
-      {activeQuizTask && activeQuizTask.quizQuestions && (
-        <QuizTakeModal
-          title={activeQuizTask.title}
-          subject={activeQuizTask.subject || 'Giáo trình'}
-          unitTitle={activeQuizTask.unitTitle}
-          ttsLang={activeQuizTask.ttsLang}
-          questions={activeQuizTask.quizQuestions}
-          lessons={lessons}
-          srsStates={activeSrsStates}
-          todayStr={today}
-          onClose={() => setActiveQuizTask(null)}
-          onSubmitQuizResult={async ({
-            score,
-            total,
-            studentNote,
-            updatedSrsPatch,
-          }) => {
-            const currentTask = activeQuizTask;
-            setActiveQuizTask(null);
-            const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
-            const targetName = isStudent
-              ? user.displayName
-              : students.find((s) => s.uid === targetUid)?.displayName ||
-                user.displayName;
-            if (Object.keys(updatedSrsPatch).length > 0) {
-              const merged = await saveStudentSrsStates({
-                classId: studyClass.id,
-                studentUid: targetUid,
-                studentName: targetName,
-                todayDateStr: today,
-                srsStates: updatedSrsPatch,
-              });
-              setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
-            }
-            if (isStudent) {
-              await submitStudentCompletion({
-                classId: studyClass.id,
-                studentUid: user.uid,
-                studentName: user.displayName,
-                type: 'assignment',
-                assignmentId: currentTask.id,
-                sessionId: currentTask.sessionId,
-                title: currentTask.title,
-                date: today,
-                studentNote,
-                quizScore: score,
-                quizTotal: total,
-                srsStates: updatedSrsPatch,
-              });
-            }
-            await loadAll();
-          }}
-        />
-      )}
+      {activeQuizTask && activeQuizTask.quizQuestions && (() => {
+        const existingQuizRec = isStudent
+          ? records.find(
+              (r) => r.assignmentId === activeQuizTask.id && r.studentUid === user.uid
+            )
+          : undefined;
+        const isQuizConfirmed = existingQuizRec?.instructorStatus === 'confirmed';
+        const attemptsCount = Array.isArray(existingQuizRec?.quizAttempts)
+          ? existingQuizRec.quizAttempts.length
+          : typeof existingQuizRec?.quizScore === 'number'
+          ? 1
+          : 0;
+
+        return (
+          <QuizTakeModal
+            title={activeQuizTask.title}
+            subject={activeQuizTask.subject || 'Giáo trình'}
+            unitTitle={activeQuizTask.unitTitle}
+            ttsLang={activeQuizTask.ttsLang}
+            questions={activeQuizTask.quizQuestions}
+            lessons={lessons}
+            srsStates={activeSrsStates}
+            todayStr={today}
+            isPreviewMode={isInstructorOrOwner}
+            isAlreadyConfirmed={isQuizConfirmed}
+            existingAttemptsCount={attemptsCount}
+            onClose={() => setActiveQuizTask(null)}
+            onSubmitQuizResult={async ({
+              score,
+              total,
+              studentNote,
+              selectedAnswers,
+              updatedSrsPatch,
+            }) => {
+              const currentTask = activeQuizTask;
+              const targetUid = isStudent ? user.uid : activeSrsUid || user.uid;
+              const targetName = isStudent
+                ? user.displayName
+                : students.find((s) => s.uid === targetUid)?.displayName ||
+                  user.displayName;
+              if (Object.keys(updatedSrsPatch).length > 0) {
+                const merged = await saveStudentSrsStates({
+                  classId: studyClass.id,
+                  studentUid: targetUid,
+                  studentName: targetName,
+                  todayDateStr: today,
+                  srsStates: updatedSrsPatch,
+                });
+                setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
+              }
+              if (isStudent && !isQuizConfirmed) {
+                await submitStudentCompletion({
+                  classId: studyClass.id,
+                  studentUid: user.uid,
+                  studentName: user.displayName,
+                  type: 'assignment',
+                  assignmentId: currentTask.id,
+                  sessionId: currentTask.sessionId,
+                  title: currentTask.title,
+                  date: today,
+                  studentNote,
+                  quizScore: score,
+                  quizTotal: total,
+                  selectedAnswers,
+                  srsStates: updatedSrsPatch,
+                });
+              }
+              await loadAll();
+            }}
+          />
+        );
+      })()}
 
       {/* Modal xem chi tiết bài làm học sinh */}
       {viewingRecord && studyClass && (
