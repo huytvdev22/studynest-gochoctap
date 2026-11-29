@@ -307,6 +307,20 @@ service cloud.firestore {
       }
 
       // -----------------------------------------------------------------------
+      // Curriculum Metadata & Reference Links (PDF, Google Drive, Audio...)
+      // -----------------------------------------------------------------------
+      match /curriculums/{curriculumId} {
+        allow read: if isClassMember(classId);
+        allow create, update: if isClassInstructorOrOwner(classId)
+          && request.resource.data.id == curriculumId
+          && request.resource.data.classId == classId
+          && isValidString(request.resource.data.subject, 1, 80)
+          && request.resource.data.resources is list
+          && request.resource.data.resources.size() <= 15;
+        allow delete: if isClassInstructorOrOwner(classId);
+      }
+
+      // -----------------------------------------------------------------------
       // Study Sessions
       // -----------------------------------------------------------------------
       match /sessions/{sessionId} {

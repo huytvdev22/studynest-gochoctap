@@ -21,6 +21,8 @@ import type {
   ClassRole,
   ClassThemeColor,
   ClassThemeIcon,
+  CurriculumMetadata,
+  CurriculumResource,
   InstructorReviewStatus,
   InvitationSecret,
   JoinRequest,
@@ -42,6 +44,7 @@ import type {
 } from '@/types/domain';
 import { getFirebaseServices, isFirebaseConfigured } from '@/lib/firebase';
 import {
+  computeCurriculumDocId,
   computeInvitationCodeHash,
   decodeCompositeInviteToken,
   encodeCompositeInviteToken,
@@ -951,6 +954,63 @@ export async function deleteLesson(
   batch.delete(doc(db, 'classes', classId, 'lessons', lessonId));
   batch.delete(doc(db, 'classes', classId, 'lessonNotes', lessonId));
   await batch.commit();
+}
+
+// ============================================================================
+// Curriculum Metadata & Reference Resources (Link tài liệu PDF / Drive...)
+// ============================================================================
+
+export async function listCurriculumMetadata(
+  classId: string
+): Promise<CurriculumMetadata[]> {
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    return Object.values(state.curriculums?.[classId] || {});
+  }
+
+  try {
+    const { db } = getFirebaseServices();
+    const snap = await getDocs(collection(db, 'classes', classId, 'curriculums'));
+    return snap.docs.map((d) => d.data() as CurriculumMetadata);
+  } catch (err) {
+    console.warn('[listCurriculumMetadata] Không thể tải tài liệu giáo trình:', err);
+    return [];
+  }
+}
+
+export async function saveCurriculumResources(params: {
+  classId: string;
+  uid: string;
+  subject: string;
+  resources: CurriculumResource[];
+}): Promise<CurriculumMetadata> {
+  const cleanSubject = params.subject.trim() || 'Giáo trình chung';
+  const curriculumId = await computeCurriculumDocId(cleanSubject);
+  const now = Timestamp.now();
+  const metadata: CurriculumMetadata = {
+    id: curriculumId,
+    classId: params.classId,
+    subject: cleanSubject,
+    resources: params.resources,
+    updatedBy: params.uid,
+    updatedAt: now,
+  };
+
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    if (!state.curriculums) state.curriculums = {};
+    if (!state.curriculums[params.classId]) state.curriculums[params.classId] = {};
+    state.curriculums[params.classId][curriculumId] = metadata;
+    saveDemoState(state);
+    return metadata;
+  }
+
+  const { db } = getFirebaseServices();
+  await setDoc(
+    doc(db, 'classes', params.classId, 'curriculums', curriculumId),
+    metadata
+  );
+  return metadata;
 }
 
 // ============================================================================

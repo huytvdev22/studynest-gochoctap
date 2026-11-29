@@ -81,3 +81,18 @@ export function decodeCompositeInviteToken(
   return { classId, invitationId };
 }
 
+/**
+ * Tạo Document ID an toàn cho từng Giáo trình (subject) bằng SHA-256 rút gọn,
+ * tránh lỗi ký tự đặc biệt ('/', khoảng trắng, dấu tiếng Việt) trên Firestore path.
+ */
+export async function computeCurriculumDocId(subject: string): Promise<string> {
+  const normalized = (subject || '').trim().toLowerCase() || 'giao trinh chung';
+  const encoded = new TextEncoder().encode(normalized);
+  const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+  const hashHex = Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 24);
+  return `cur_${hashHex}`;
+}
+

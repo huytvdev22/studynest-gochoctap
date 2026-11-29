@@ -12,6 +12,7 @@ import {
   isScheduledStudyDay,
 } from '@/lib/streak';
 import {
+  computeCurriculumDocId,
   computeInvitationCodeHash,
   decodeCompositeInviteToken,
   encodeCompositeInviteToken,
@@ -19,8 +20,10 @@ import {
   generateRandomToken,
 } from '@/lib/crypto';
 import {
+  normalizeAndValidateResourceUrl,
   validateAssignmentInput,
   validateClassInput,
+  validateCurriculumResources,
   validateLessonInput,
   validateSessionInput,
 } from '@/lib/validation';
@@ -1070,6 +1073,45 @@ describe('Quiz Anti-Spoiler Audio Helpers', () => {
     expect(shouldShowQuizOptionAudio('mở sách của bạn ra', 'en-US')).toBe(false);
     expect(shouldShowQuizOptionAudio('Open your book, please!', '')).toBe(false);
     expect(shouldShowQuizOptionAudio('mở sách của bạn ra', 'vi-VN')).toBe(true);
+  });
+});
+
+describe('Curriculum PDF Resource Helpers', () => {
+  it('chuẩn hóa và kiểm tra URL tài liệu giáo trình hợp lệ', () => {
+    expect(
+      normalizeAndValidateResourceUrl('drive.google.com/file/d/123/view')
+    ).toEqual({
+      valid: true,
+      normalizedUrl: 'https://drive.google.com/file/d/123/view',
+    });
+
+    expect(normalizeAndValidateResourceUrl('javascript:alert(1)').valid).toBe(
+      false
+    );
+    expect(normalizeAndValidateResourceUrl('').valid).toBe(false);
+  });
+
+  it('validateCurriculumResources bỏ qua dòng trống và kiểm tra tiêu đề + URL hợp lệ', async () => {
+    const res = validateCurriculumResources([
+      { title: 'Sách học sinh (PDF)', url: 'https://example.com/book.pdf' },
+      { title: '', url: '' },
+    ]);
+    expect(res.valid).toBe(true);
+    expect(res.cleaned).toHaveLength(1);
+    expect(res.cleaned[0].title).toBe('Sách học sinh (PDF)');
+
+    const invalidMissingTitle = validateCurriculumResources([
+      { title: '', url: 'https://example.com/book.pdf' },
+    ]);
+    expect(invalidMissingTitle.valid).toBe(false);
+
+    // computeCurriculumDocId tạo doc ID nhất quán và không chứa ký tự '/'
+    const docId1 = await computeCurriculumDocId('Everybody Up');
+    const docId2 = await computeCurriculumDocId('  everybody up  ');
+    const docIdVi = await computeCurriculumDocId('Tiếng Anh 3 / Global Success');
+    expect(docId1).toBe(docId2);
+    expect(docId1.startsWith('cur_')).toBe(true);
+    expect(docIdVi.includes('/')).toBe(false);
   });
 });
 

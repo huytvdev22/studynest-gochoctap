@@ -3,6 +3,7 @@ import type {
   Assignment,
   ClassInvitation,
   ClassMember,
+  CurriculumMetadata,
   InvitationSecret,
   JoinRequest,
   LearningRecord,
@@ -59,6 +60,7 @@ interface RawDemoState {
   scheduleExceptions: Record<string, Record<string, ScheduleException>>;
   lessons: Record<string, Record<string, Lesson>>;
   lessonNotes: Record<string, Record<string, LessonNote>>;
+  curriculums?: Record<string, Record<string, CurriculumMetadata>>;
   sessions: Record<string, Record<string, StudySession>>;
   assignments: Record<string, Record<string, Assignment>>;
   learningRecords: Record<string, Record<string, LearningRecord>>;

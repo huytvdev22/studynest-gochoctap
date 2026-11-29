@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Eye,
   FileEdit,
+  FileText,
   FolderOpen,
   Layers,
   PlayCircle,
@@ -27,6 +28,8 @@ import {
 import type {
   Assignment,
   ClassMember,
+  CurriculumMetadata,
+  CurriculumResource,
   LearningRecord,
   Lesson,
   LessonKeyword,
@@ -41,9 +44,11 @@ import {
   getStudentSrsStates,
   listAssignments,
   listClassMembers,
+  listCurriculumMetadata,
   listLearningRecords,
   listLessons,
   saveAssignment,
+  saveCurriculumResources,
   saveLessonWithTeacherNote,
   saveStudentSrsStates,
   submitStudentCompletion,
@@ -79,6 +84,7 @@ import {
   type StudyDeckCard,
 } from '@/components/study/InteractiveStudyModals';
 import { EmptyState } from '@/components/ui/ThemeBadges';
+import { CurriculumResourcesModal } from '@/components/study/CurriculumResourcesModal';
 
 export function LessonsPage() {
   const { user } = useAuth();
@@ -95,6 +101,12 @@ export function LessonsPage() {
     {}
   );
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [curriculumMetaList, setCurriculumMetaList] = useState<
+    CurriculumMetadata[]
+  >([]);
+  const [editingResourceSubject, setEditingResourceSubject] = useState<
+    string | null
+  >(null);
   const [addingLessonId, setAddingLessonId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -184,15 +196,17 @@ export function LessonsPage() {
     if (!studyClass || !user || !role) return;
     setLoading(true);
     try {
-      const [les, mems, asgs, recs] = await Promise.all([
+      const [les, mems, asgs, recs, curMetas] = await Promise.all([
         listLessons(studyClass.id, role),
         listClassMembers(studyClass.id),
         listAssignments(studyClass.id, user.uid, role),
         listLearningRecords(studyClass.id, user.uid, role, 100),
+        listCurriculumMetadata(studyClass.id),
       ]);
       setLessons(les);
       setAssignments(asgs);
       setRecords(recs);
+      setCurriculumMetaList(curMetas);
       const studentList = mems.filter((m) => m.role === 'student');
       setStudents(studentList);
 
@@ -233,6 +247,47 @@ export function LessonsPage() {
       }),
     [lessons, srsStates, assignments, searchTerm]
   );
+
+  // Ánh xạ nhanh danh sách link tài liệu (PDF/Drive) theo tên giáo trình
+  const resourcesBySubject = useMemo(() => {
+    const map = new Map<string, CurriculumResource[]>();
+    for (const meta of curriculumMetaList) {
+      const key = (meta.subject || '').trim().toLowerCase();
+      if (key && Array.isArray(meta.resources) && meta.resources.length > 0) {
+        map.set(key, meta.resources);
+      }
+    }
+    return map;
+  }, [curriculumMetaList]);
+
+  const getResourcesForSubject = useCallback(
+    (subjectName: string): CurriculumResource[] =>
+      resourcesBySubject.get((subjectName || '').trim().toLowerCase()) || [],
+    [resourcesBySubject]
+  );
+
+  const handleSaveCurriculumResources = async (
+    targetSubject: string,
+    cleanedResources: CurriculumResource[]
+  ) => {
+    if (!studyClass || !user) return;
+    const saved = await saveCurriculumResources({
+      classId: studyClass.id,
+      uid: user.uid,
+      subject: targetSubject,
+      resources: cleanedResources,
+    });
+    setCurriculumMetaList((prev) => [
+      ...prev.filter((m) => m.id !== saved.id),
+      saved,
+    ]);
+    setQuizSuccessMessage(
+      cleanedResources.length > 0
+        ? `Đã lưu ${cleanedResources.length} link tài liệu cho giáo trình "${targetSubject}"!`
+        : `Đã cập nhật danh sách tài liệu giáo trình "${targetSubject}".`
+    );
+    setTimeout(() => setQuizSuccessMessage(null), 4000);
+  };
 
   const handleSelectCurriculum = useCallback(
     (cur: string | null) => {
@@ -866,6 +921,50 @@ export function LessonsPage() {
           )}
         </div>
 
+        {/* Thanh tài liệu PDF / Drive đính kèm của Giáo trình đang mở (Cấp 2) */}
+        {selectedCurriculum &&
+          (getResourcesForSubject(selectedCurriculum).length > 0 ||
+            isInstructorOrOwner) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200/80 bg-sky-50/60 px-3.5 py-2.5 dark:border-sky-900/60 dark:bg-sky-950/25">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-900 dark:text-sky-200">
+                  <FileText className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  Tài liệu giáo trình:
+                </span>
+                {getResourcesForSubject(selectedCurriculum).length === 0 ? (
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Chưa gắn link PDF / Google Drive cho giáo trình này.
+                  </span>
+                ) : (
+                  getResourcesForSubject(selectedCurriculum).map((res) => (
+                    <a
+                      key={res.id}
+                      href={res.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-white px-2.5 py-1 text-xs font-bold text-sky-800 shadow-2xs hover:border-sky-400 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300 transition"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      <span className="truncate max-w-[200px]">{res.title}</span>
+                    </a>
+                  ))
+                )}
+              </div>
+              {isInstructorOrOwner && (
+                <button
+                  type="button"
+                  onClick={() => setEditingResourceSubject(selectedCurriculum)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300"
+                >
+                  <FileText className="h-3 w-3" />
+                  {getResourcesForSubject(selectedCurriculum).length > 0
+                    ? 'Sửa link tài liệu'
+                    : '+ Thêm link PDF'}
+                </button>
+              )}
+            </div>
+          )}
+
         {/* Thanh công cụ lọc & tìm kiếm gọn gàng 1 hàng */}
         <search
           aria-label="Tìm kiếm và lọc thư viện bài học"
@@ -1188,6 +1287,41 @@ export function LessonsPage() {
                         )}
                       </div>
                     )}
+
+                    {/* Danh sách link tài liệu PDF / Drive của giáo trình */}
+                    {getResourcesForSubject(cur.subject).length > 0 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                          <FileText className="h-3 w-3" />
+                          Tài liệu:
+                        </span>
+                        {getResourcesForSubject(cur.subject)
+                          .slice(0, 3)
+                          .map((res) => (
+                            <a
+                              key={res.id}
+                              href={res.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Mở tài liệu: ${res.title}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 px-2 py-0.5 text-[11px] font-bold text-sky-800 hover:border-sky-400 hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/50 dark:text-sky-300 transition"
+                            >
+                              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate max-w-[140px]">
+                                {res.title}
+                              </span>
+                            </a>
+                          ))}
+                        {getResourcesForSubject(cur.subject).length > 3 && (
+                          <span className="text-[10px] font-bold text-slate-500">
+                            +{getResourcesForSubject(cur.subject).length - 3} link
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Hàng nút thao tác dưới đáy thẻ giáo trình */}
@@ -1212,14 +1346,27 @@ export function LessonsPage() {
                         </button>
                       )}
                       {isInstructorOrOwner && (
-                        <button
-                          type="button"
-                          onClick={() => openCreateLessonModal(cur.subject)}
-                          className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Thêm bài
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openCreateLessonModal(cur.subject)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Thêm bài
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingResourceSubject(cur.subject)}
+                            title="Lưu link tài liệu PDF / Google Drive cho giáo trình này"
+                            className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            {getResourcesForSubject(cur.subject).length > 0
+                              ? `Tài liệu (${getResourcesForSubject(cur.subject).length})`
+                              : 'Link PDF'}
+                          </button>
+                        </>
                       )}
                     </div>
 
@@ -2665,6 +2812,20 @@ export function LessonsPage() {
             });
             await loadData();
           }}
+        />
+      )}
+
+      {/* Modal quản lý link tài liệu (PDF, Google Drive, Audio...) của Giáo trình */}
+      {isInstructorOrOwner && editingResourceSubject && (
+        <CurriculumResourcesModal
+          key={editingResourceSubject}
+          open={true}
+          subject={editingResourceSubject}
+          initialResources={getResourcesForSubject(editingResourceSubject)}
+          onClose={() => setEditingResourceSubject(null)}
+          onSave={(cleaned) =>
+            handleSaveCurriculumResources(editingResourceSubject, cleaned)
+          }
         />
       )}
 

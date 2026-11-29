@@ -191,6 +191,21 @@ export interface LessonNote {
   updatedAt: Timestamp;
 }
 
+export interface CurriculumResource {
+  id: string;
+  title: string; // VD: "Sách giáo khoa (PDF)", "Sách bài tập", "Thư mục Audio"
+  url: string; // Đường dẫn http/https
+}
+
+export interface CurriculumMetadata {
+  id: string; // Mã doc chuẩn hóa từ subject (cur_<sha256_prefix>)
+  classId: string;
+  subject: string;
+  resources: CurriculumResource[];
+  updatedBy: string;
+  updatedAt: Timestamp;
+}
+
 export interface SessionChecklistItem {
   id: string;
   label: string;

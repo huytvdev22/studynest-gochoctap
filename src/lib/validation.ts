@@ -169,3 +169,94 @@ export function validateAssignmentInput(input: {
   return { valid: true };
 }
 
+/**
+ * Chuẩn hóa & kiểm tra link tài liệu giáo trình (PDF online, Google Drive...).
+ * Tự động thêm `https://` nếu người dùng dán link thiếu protocol (VD: `drive.google.com/...`).
+ */
+export function normalizeAndValidateResourceUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl: string;
+  error?: string;
+} {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { valid: false, normalizedUrl: '', error: 'Vui lòng nhập đường dẫn tài liệu.' };
+  }
+  const withProtocol = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+
+  try {
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        valid: false,
+        normalizedUrl: '',
+        error: 'Link tài liệu chỉ hỗ trợ giao thức http hoặc https.',
+      };
+    }
+    if (withProtocol.length > 2000) {
+      return {
+        valid: false,
+        normalizedUrl: '',
+        error: 'Đường dẫn tài liệu quá dài (tối đa 2.000 ký tự).',
+      };
+    }
+    return { valid: true, normalizedUrl: parsed.toString() };
+  } catch {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      error: 'Link tài liệu không đúng định dạng URL (VD: https://drive.google.com/...).',
+    };
+  }
+}
+
+export function validateCurriculumResources(
+  resources: Array<{ title: string; url: string }>
+): {
+  valid: boolean;
+  cleaned: Array<{ id: string; title: string; url: string }>;
+  error?: string;
+} {
+  if (resources.length > 15) {
+    return {
+      valid: false,
+      cleaned: [],
+      error: 'Mỗi giáo trình lưu tối đa 15 đường dẫn tài liệu.',
+    };
+  }
+
+  const cleaned: Array<{ id: string; title: string; url: string }> = [];
+  for (let i = 0; i < resources.length; i++) {
+    const title = (resources[i].title || '').trim();
+    const rawUrl = (resources[i].url || '').trim();
+    if (!title && !rawUrl) continue;
+
+    if (title.length < 1 || title.length > 120) {
+      return {
+        valid: false,
+        cleaned: [],
+        error: `Tên tài liệu dòng ${i + 1} cần từ 1 đến 120 ký tự.`,
+      };
+    }
+
+    const urlRes = normalizeAndValidateResourceUrl(rawUrl);
+    if (!urlRes.valid) {
+      return {
+        valid: false,
+        cleaned: [],
+        error: `Dòng ${i + 1} (${title}): ${urlRes.error}`,
+      };
+    }
+
+    cleaned.push({
+      id: `res_${i + 1}_${Date.now().toString(36)}`,
+      title,
+      url: urlRes.normalizedUrl,
+    });
+  }
+
+  return { valid: true, cleaned };
+}
+

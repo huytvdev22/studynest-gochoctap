@@ -573,5 +573,48 @@ describe('Firestore Security Rules – StudyNest', () => {
     );
     await assertSucceeds(getDocs(q));
   });
+
+  it('7. Tài liệu giáo trình (curriculums): thành viên đọc được, chỉ owner/instructor mới được thêm/sửa', async () => {
+    await seedClassWithMembers();
+
+    const instructorDb = testEnv.authenticatedContext(INSTRUCTOR_UID).firestore();
+    const studentDb = testEnv.authenticatedContext(STUDENT_B_UID).firestore();
+    const now = Timestamp.now();
+
+    const curRef = (db: typeof instructorDb) =>
+      doc(db, 'classes', CLASS_1_ID, 'curriculums', 'cur_everybody_up');
+
+    await assertSucceeds(
+      setDoc(curRef(instructorDb), {
+        id: 'cur_everybody_up',
+        classId: CLASS_1_ID,
+        subject: 'Everybody Up',
+        resources: [
+          {
+            id: 'res_1',
+            title: 'Sách học sinh (PDF)',
+            url: 'https://drive.google.com/file/d/abc/view',
+          },
+        ],
+        updatedBy: INSTRUCTOR_UID,
+        updatedAt: now,
+      })
+    );
+
+    // Học sinh đọc được link tài liệu của giáo trình
+    await assertSucceeds(getDoc(curRef(studentDb)));
+
+    // Học sinh KHÔNG được phép sửa tài liệu giáo trình
+    await assertFails(
+      setDoc(curRef(studentDb), {
+        id: 'cur_everybody_up',
+        classId: CLASS_1_ID,
+        subject: 'Everybody Up',
+        resources: [],
+        updatedBy: STUDENT_B_UID,
+        updatedAt: now,
+      })
+    );
+  });
 });
 
