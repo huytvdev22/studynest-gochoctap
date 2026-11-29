@@ -803,6 +803,8 @@ Hy vọng thông tin này giúp ích cho bạn!`;
     expect(scopedPrompt).toContain('1 THẺ = 1 Ý DUY NHẤT');
     expect(scopedPrompt).toContain('CẤM đưa ký hiệu công thức');
     expect(scopedPrompt).toContain('CẤM viết định nghĩa ngữ pháp hàn lâm');
+    expect(scopedPrompt).toContain('KHÔNG tạo nhiều câu mẫu lặp đi lặp lại');
+    expect(scopedPrompt).toContain('KHÔNG nhét chú thích ngữ pháp trong ngoặc đơn');
 
     // Parse JSON khi AI không trả "subject"/"unitTitle" và người dùng cũng chưa chọn sẵn
     const omittedSubjectParse = parseFlashcardAiResponse(

@@ -701,24 +701,29 @@ Chỉ trả về duy nhất 1 khối codeblock \`\`\`json hợp lệ theo đúng
 \`\`\`
 
 QUY TẮC BIÊN SOẠN THẺ FLASHCARD CHUẨN SƯ PHẠM & ĐỌC PHÁT ÂM (BẮT BUỘC):
-1. NGUYÊN TẮC 1 THẺ = 1 Ý DUY NHẤT (Atomic Card):
+1. ĐẦY ĐỦ TỪ VỰNG NHƯNG KHÔNG LẶP MẪU CÂU:
+   - Lấy đầy đủ các từ vựng mới trọng tâm có trong bài học (tối đa 30 thẻ).
+   - TUYỆT ĐỐI KHÔNG tạo nhiều câu mẫu lặp đi lặp lại cùng 1 cấu trúc ngữ pháp (VD: không tạo 5–6 câu chỉ để minh họa lại "in / on / next to"; chỉ giữ 2–3 câu tiêu biểu đại diện cho các đại từ hoặc dạng hỏi - đáp khác nhau).
+2. NGUYÊN TẮC 1 THẺ = 1 Ý DUY NHẤT (Atomic Card):
    - Mỗi thẻ chỉ dạy 1 từ vựng ("cardType": "vocab"), 1 mẫu câu ("cardType": "sentence"), hoặc 1 khái niệm/công thức ("cardType": "concept").
    - TUYỆT ĐỐI KHÔNG gộp 2 câu hoặc 2 vế đối lập vào chung một thẻ (VD SAI: "I can play soccer. I can't fly a kite." -> PHẢI tách thành 2 thẻ riêng biệt).
-2. MẶT TRƯỚC ("term") PHẢI TỰ NHIÊN & ĐỌC ĐƯỢC BẰNG LOA (TTS):
+3. MẶT TRƯỚC ("term") PHẢI TỰ NHIÊN & ĐỌC ĐƯỢC BẰNG LOA (TTS):
    - Viết đúng từ hoặc câu giao tiếp tự nhiên để trình duyệt đọc phát âm chuẩn xác.
    - CẤM đưa ký hiệu công thức như ngoặc vuông [ACTION], ngoặc nhọn, dấu "+", dấu "/" vào "term" của môn ngoại ngữ.
+   - Ưu tiên dùng danh từ/câu tổng quát dễ hiểu khi ôn lại độc lập nhiều ngày sau (hạn chế phụ thuộc tên nhân vật trong tranh truyện nếu không cần thiết).
    - Khi dạy cấu trúc khẳng định/phủ định hoặc hỏi-đáp, HÃY TÁCH THÀNH CÁC THẺ CÂU MẪU CỤ THỂ hoặc cụm tự nhiên:
      • SAI: term = "I CAN / I CAN'T + [ACTION]"
      • ĐÚNG (tách thẻ rõ ràng):
        - Thẻ 1: term = "I can play soccer.", meaning = "Mình có thể chơi đá bóng."
        - Thẻ 2: term = "I can't fly a kite.", meaning = "Mình không thể thả diều."
        - (Hoặc nếu là câu hỏi - đáp, tách thẻ câu hỏi "Can you swim?" -> "Bạn có biết bơi không?" và thẻ trả lời "Yes, I can." / "No, I can't.")
-3. MẶT SAU ("meaning") PHẢI TRỰC QUAN, ĐOÁN ĐƯỢC NGAY:
-   - "meaning" phải là nghĩa tiếng Việt sát với "term" (hoặc đáp án trực tiếp), ngắn gọn, dễ nhớ cho học sinh tiểu học.
+4. MẶT SAU ("meaning") PHẢI THUẦN NGHĨA TRỰC QUAN, KHÔNG CHÚ THÍCH NGOẶC ĐƠN:
+   - "meaning" phải là nghĩa tiếng Việt thuần túy sát với "term" (hoặc đáp án trực tiếp), ngắn gọn để nút Đọc nghĩa đọc tự nhiên.
+   - KHÔNG nhét chú thích ngữ pháp trong ngoặc đơn vào "meaning" (VD SAI: "con cừu (số ít & số nhiều giữ nguyên)" -> ĐÚNG: meaning = "con cừu", còn ghi chú "One sheep, two sheep — số ít và số nhiều giữ nguyên" đưa xuống trường "example").
    - CẤM viết định nghĩa ngữ pháp hàn lâm, trừu tượng ở "meaning" (VD SAI: "Cấu trúc diễn tả khả năng bản thân có thể hoặc không thể làm một hoạt động nào đó"). Mọi phần giải thích quy tắc ngữ pháp/công thức tổng quát hãy đưa vào trường "explanation" của bài học, không nhét vào thẻ Flashcard.
-4. TRƯỜNG "example" VÀ "pronunciation":
-   - Nếu "term" là từ vựng đơn, "example" là 1 câu ví dụ ngắn chứa từ đó. Nếu "term" đã là một câu hoàn chỉnh, "example" là 1 tình huống/câu ví dụ khác hoặc mẹo phân biệt ngắn gọn (tránh lặp nguyên văn "term").
-   - Giữ ngôn từ trong sáng, gần gũi với học sinh tiểu học.${!hasSubject ? '\n5. Nếu chưa chỉ định sẵn giáo trình/môn học, hãy điền chính xác "subject", "unitTitle" (nếu có) và mã "ttsLang" phù hợp ("en-US", "zh-CN", "ja-JP", "ko-KR", "fr-FR", "vi-VN", hoặc "" nếu không cần đọc ngoại ngữ).' : ''}`;
+5. TRƯỜNG "example" VÀ "pronunciation":
+   - Nếu "term" là từ vựng đơn, "example" là 1 câu ví dụ ngắn chứa từ đó (hoặc ghi chú mẹo nhớ ngắn như quy tắc số nhiều đặc biệt). Nếu "term" đã là một câu hoàn chỉnh, "example" là 1 tình huống/câu ví dụ khác hoặc mẹo phân biệt ngắn gọn (tránh lặp nguyên văn "term").
+   - Giữ ngôn từ trong sáng, gần gũi với học sinh tiểu học.${!hasSubject ? '\n6. Nếu chưa chỉ định sẵn giáo trình/môn học, hãy điền chính xác "subject", "unitTitle" (nếu có) và mã "ttsLang" phù hợp ("en-US", "zh-CN", "ja-JP", "ko-KR", "fr-FR", "vi-VN", hoặc "" nếu không cần đọc ngoại ngữ).' : ''}`;
 }
 
 export interface ParsedFlashcardLessonResult {
