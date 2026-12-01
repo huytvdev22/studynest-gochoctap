@@ -83,6 +83,7 @@ import {
   QuizTakeModal,
   type StudyDeckCard,
 } from '@/components/study/InteractiveStudyModals';
+import { buildDeckCardsFromLessons } from '@/lib/flashcardVerification';
 import { EmptyState } from '@/components/ui/ThemeBadges';
 import { CurriculumResourcesModal } from '@/components/study/CurriculumResourcesModal';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
@@ -1832,6 +1833,7 @@ export function LessonsPage() {
           cards={activeStudyDeck.cards}
           srsStates={srsStates}
           todayStr={todayStr}
+          distractorPool={buildDeckCardsFromLessons(lessons)}
           onClose={() => setActiveStudyDeck(null)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             const targetUid = isStudent

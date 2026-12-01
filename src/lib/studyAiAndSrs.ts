@@ -237,22 +237,39 @@ export function computeNextSrsState(params: {
   let nextLevel: SrsMemoryLevel = 1;
   let nextStreak = 0;
   let intervalDays = 1;
+  let effectiveRating: SrsReviewRating = rating;
 
   if (rating === 'forgot') {
     // Quên hoặc làm sai -> Hạ về Mức 1 (Hay quên), bắt buộc ôn lại vào ngày mai (+1 ngày)
     nextLevel = 1;
     nextStreak = 0;
     intervalDays = 1;
+    effectiveRating = 'forgot';
   } else if (rating === 'good') {
     // Tạm nhớ -> Giữ Mức 2 (Tạm nhớ), hẹn ôn sau 3 ngày (hoặc 7 ngày nếu đã liên tiếp nhớ)
     nextStreak = prevStreak + 1;
-    nextLevel = 2; // Luôn giữ ở Mức 2 (Tạm nhớ), chỉ khi bấm "Đã nhớ kỹ" mới lên Mức 3!
+    nextLevel = 2; // Luôn giữ ở Mức 2 (Tạm nhớ), chỉ khi đạt điều kiện ở ngày ôn mới lên Mức 3
     intervalDays = nextStreak >= 2 ? 7 : 3;
+    effectiveRating = 'good';
   } else {
-    // Nhớ kỹ ('easy') -> Lên Mức 3 (Đã nhớ kỹ), hẹn ôn sau 14 ngày hoặc 30 ngày
+    // Chặn nhảy cóc lên Mức 3 (Đã nhớ kỹ) ngay trong ngày học đầu hoặc khi thẻ còn ở Mức 0/1
+    const canGraduateToMastered = Boolean(
+      prev &&
+        prev.level >= 2 &&
+        prev.lastReviewedDate &&
+        prev.lastReviewedDate < todayStr
+    );
+
     nextStreak = prevStreak + 1;
-    nextLevel = 3;
-    intervalDays = nextStreak >= 3 ? 30 : 14;
+    if (canGraduateToMastered) {
+      nextLevel = 3;
+      intervalDays = nextStreak >= 3 ? 30 : 14;
+      effectiveRating = 'easy';
+    } else {
+      nextLevel = 2;
+      intervalDays = nextStreak >= 2 ? 7 : 3;
+      effectiveRating = 'good';
+    }
   }
 
   const nextReviewDate = addDaysToDateStr(todayStr, intervalDays);
@@ -280,7 +297,7 @@ export function computeNextSrsState(params: {
     ...prevHistory.filter((item) => item.date !== todayStr),
     {
       date: todayStr,
-      rating,
+      rating: effectiveRating,
       intervalDays,
     },
   ]
@@ -301,7 +318,7 @@ export function computeNextSrsState(params: {
     streakCorrect: nextStreak,
     lastReviewedDate: todayStr,
     nextReviewDate,
-    lastRating: rating,
+    lastRating: effectiveRating,
     history: updatedHistory,
   };
 }
@@ -706,6 +723,7 @@ QUY TẮC BIÊN SOẠN THẺ FLASHCARD CHUẨN SƯ PHẠM & ĐỌC PHÁT ÂM (B�
    - TUYỆT ĐỐI KHÔNG tạo nhiều câu mẫu lặp đi lặp lại cùng 1 cấu trúc ngữ pháp (VD: không tạo 5–6 câu chỉ để minh họa lại "in / on / next to"; chỉ giữ 2–3 câu tiêu biểu đại diện cho các đại từ hoặc dạng hỏi - đáp khác nhau).
 2. NGUYÊN TẮC 1 THẺ = 1 Ý DUY NHẤT (Atomic Card):
    - Mỗi thẻ chỉ dạy 1 từ vựng ("cardType": "vocab"), 1 mẫu câu ("cardType": "sentence"), hoặc 1 khái niệm/công thức ("cardType": "concept").
+   - Gán chính xác "cardType" cho từng thẻ ("vocab" cho từ/cụm từ đơn, "sentence" cho câu giao tiếp/hỏi-đáp, "concept" cho công thức/khái niệm) để hệ thống tự sinh bài Nối từ & Trắc nghiệm cùng loại chính xác.
    - TUYỆT ĐỐI KHÔNG gộp 2 câu hoặc 2 vế đối lập vào chung một thẻ (VD SAI: "I can play soccer. I can't fly a kite." -> PHẢI tách thành 2 thẻ riêng biệt).
 3. MẶT TRƯỚC ("term") PHẢI TỰ NHIÊN & ĐỌC ĐƯỢC BẰNG LOA (TTS):
    - Viết đúng từ hoặc câu giao tiếp tự nhiên để trình duyệt đọc phát âm chuẩn xác.
@@ -719,6 +737,7 @@ QUY TẮC BIÊN SOẠN THẺ FLASHCARD CHUẨN SƯ PHẠM & ĐỌC PHÁT ÂM (B�
        - (Hoặc nếu là câu hỏi - đáp, tách thẻ câu hỏi "Can you swim?" -> "Bạn có biết bơi không?" và thẻ trả lời "Yes, I can." / "No, I can't.")
 4. MẶT SAU ("meaning") PHẢI THUẦN NGHĨA TRỰC QUAN, KHÔNG CHÚ THÍCH NGOẶC ĐƠN:
    - "meaning" phải là nghĩa tiếng Việt thuần túy sát với "term" (hoặc đáp án trực tiếp), ngắn gọn để nút Đọc nghĩa đọc tự nhiên.
+   - Đảm bảo mỗi thẻ trong cùng bài có "meaning" phân biệt rõ ràng, KHÔNG để 2 thẻ khác nhau có cùng chuỗi "meaning" giống hệt nhau (để trò chơi Nối từ 2 cột và Trắc nghiệm tự sinh hoạt động chính xác).
    - KHÔNG nhét chú thích ngữ pháp trong ngoặc đơn vào "meaning" (VD SAI: "con cừu (số ít & số nhiều giữ nguyên)" -> ĐÚNG: meaning = "con cừu", còn ghi chú "One sheep, two sheep — số ít và số nhiều giữ nguyên" đưa xuống trường "example").
    - CẤM viết định nghĩa ngữ pháp hàn lâm, trừu tượng ở "meaning" (VD SAI: "Cấu trúc diễn tả khả năng bản thân có thể hoặc không thể làm một hoạt động nào đó"). Mọi phần giải thích quy tắc ngữ pháp/công thức tổng quát hãy đưa vào trường "explanation" của bài học, không nhét vào thẻ Flashcard.
 5. TRƯỜNG "example" VÀ "pronunciation":

@@ -57,6 +57,7 @@ import {
   getTodayAndTomorrow,
 } from '@/lib/date';
 import { calculateStudentProgressAndStreak } from '@/lib/streak';
+import { buildDeckCardsFromLessons } from '@/lib/flashcardVerification';
 import { makeSrsCardKey } from '@/lib/studyAiAndSrs';
 import {
   buildTodayAutoSrsReviewSummary,
@@ -1309,6 +1310,7 @@ export function ClassDashboardPage() {
             })}
             srsStates={srsStates}
             todayStr={today}
+            distractorPool={buildDeckCardsFromLessons(lessons)}
             onClose={() => setActiveFlashcardTask(null)}
             onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
               const currentTask = activeFlashcardTask;
@@ -1343,6 +1345,7 @@ export function ClassDashboardPage() {
             cards={activeAutoSrsReview.cards}
             srsStates={srsStates}
             todayStr={today}
+            distractorPool={buildDeckCardsFromLessons(lessons)}
             onClose={() => setActiveAutoSrsReview(null)}
             onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
               setActiveAutoSrsReview(null);
@@ -2293,6 +2296,10 @@ export function ClassDashboardPage() {
             setReviewComments((prev) => ({ ...prev, [rec.id]: comment }));
             await handleInstructorConfirm(rec, stars, comment);
             setViewingRecord(null);
+          }}
+          onStudentSrsUpdated={(sUid, updatedSrs) => {
+            setStudentSrsCache((prev) => ({ ...prev, [sUid]: updatedSrs }));
+            void loadDashboardData();
           }}
           isConfirming={confirmingRecordId === viewingRecord.id}
         />

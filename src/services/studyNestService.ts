@@ -1646,6 +1646,157 @@ export async function rescheduleStudentSrsCards(params: {
   return nextStates;
 }
 
+/**
+ * Cho phép giáo viên / chủ lớp hạ mức nhớ (hoặc hoàn tác) một thẻ SRS của học sinh sau khi kiểm tra hỏi miệng.
+ * Đồng bộ đồng thời vào bản ghi `srs_${studentUid}` và `submissionRecordId` (nếu có) mà vẫn giữ nguyên các trường cũ.
+ */
+export async function overrideStudentSrsCardByInstructor(params: {
+  classId: string;
+  studentUid: string;
+  studentName: string;
+  todayDateStr: string;
+  cardKey: string;
+  nextState?: SrsCardProgress;
+  submissionRecordId?: string;
+}): Promise<Record<string, SrsCardProgress>> {
+  const {
+    classId,
+    studentUid,
+    studentName,
+    todayDateStr,
+    cardKey,
+    nextState,
+    submissionRecordId,
+  } = params;
+  const now = Timestamp.now();
+  const srsDocId = `srs_${studentUid}`;
+
+  const applyCardPatch = (
+    current: Record<string, SrsCardProgress> | undefined
+  ): Record<string, SrsCardProgress> => {
+    const nextMap: Record<string, SrsCardProgress> = { ...(current || {}) };
+    if (nextState) {
+      nextMap[cardKey] = nextState;
+    } else {
+      delete nextMap[cardKey];
+    }
+    return nextMap;
+  };
+
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    if (!state.learningRecords[classId]) {
+      state.learningRecords[classId] = {};
+    }
+    const existing = state.learningRecords[classId][srsDocId];
+    const mergedStates = applyCardPatch(existing?.srsStates);
+
+    state.learningRecords[classId][srsDocId] = existing
+      ? {
+          ...existing,
+          srsStates: mergedStates,
+          updatedAt: now,
+        }
+      : {
+          id: srsDocId,
+          classId,
+          studentUid,
+          studentName,
+          type: 'session',
+          assignmentId: null,
+          sessionId: null,
+          title: 'Tiến độ ghi nhớ Flashcard (SRS)',
+          date: todayDateStr,
+          studentStatus: 'submitted',
+          studentNote: `Đã cập nhật ${Object.keys(mergedStates).length} thẻ ghi nhớ`,
+          submittedAt: now,
+          instructorStatus: 'unverified',
+          instructorComment: '',
+          starsAwarded: 0,
+          confirmedBy: null,
+          confirmedAt: null,
+          srsStates: mergedStates,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    if (submissionRecordId) {
+      const subRec = state.learningRecords[classId][submissionRecordId];
+      if (subRec) {
+        state.learningRecords[classId][submissionRecordId] = {
+          ...subRec,
+          srsStates: applyCardPatch(subRec.srsStates),
+          updatedAt: now,
+        };
+      }
+    }
+
+    saveDemoState(state);
+    return mergedStates;
+  }
+
+  const { db } = getFirebaseServices();
+  const ref = doc(db, 'classes', classId, 'learningRecords', srsDocId);
+  const snap = await getDoc(ref);
+  let mergedStates: Record<string, SrsCardProgress>;
+
+  if (snap.exists()) {
+    const existing = snap.data() as LearningRecord;
+    mergedStates = applyCardPatch(existing.srsStates);
+    await updateDoc(ref, {
+      srsStates: mergedStates,
+      updatedAt: now,
+    });
+  } else {
+    mergedStates = applyCardPatch(undefined);
+    const created: LearningRecord = {
+      id: srsDocId,
+      classId,
+      studentUid,
+      studentName,
+      type: 'session',
+      assignmentId: null,
+      sessionId: null,
+      title: 'Tiến độ ghi nhớ Flashcard (SRS)',
+      date: todayDateStr,
+      studentStatus: 'submitted',
+      studentNote: `Đã cập nhật ${Object.keys(mergedStates).length} thẻ ghi nhớ`,
+      submittedAt: now,
+      instructorStatus: 'unverified',
+      instructorComment: '',
+      starsAwarded: 0,
+      confirmedBy: null,
+      confirmedAt: null,
+      srsStates: mergedStates,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await setDoc(ref, created);
+  }
+
+  if (submissionRecordId) {
+    const subRef = doc(
+      db,
+      'classes',
+      classId,
+      'learningRecords',
+      submissionRecordId
+    );
+    const subSnap = await getDoc(subRef);
+    if (subSnap.exists()) {
+      const subData = subSnap.data() as LearningRecord;
+      if (subData.srsStates || nextState) {
+        await updateDoc(subRef, {
+          srsStates: applyCardPatch(subData.srsStates),
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  return mergedStates;
+}
+
 export async function confirmOrReviewLearningRecord(params: {
   classId: string;
   instructorUid: string;

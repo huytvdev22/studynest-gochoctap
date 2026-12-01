@@ -879,9 +879,17 @@ export function buildSubmissionFlashcardEntries(params: {
 }): SubmissionFlashcardEntry[] {
   const { record, assignment, lesson, studentSrs, defaultTtsLang } = params;
   const mergedSrsMap: Record<string, SrsCardProgress> = {
-    ...studentSrs,
     ...(record.srsStates || {}),
   };
+  for (const [k, srsVal] of Object.entries(studentSrs)) {
+    const recVal = mergedSrsMap[k];
+    if (
+      !recVal ||
+      (srsVal.lastReviewedDate || '') >= (recVal.lastReviewedDate || '')
+    ) {
+      mergedSrsMap[k] = srsVal;
+    }
+  }
 
   const staticKeywords: LessonKeyword[] =
     assignment?.flashcards && assignment.flashcards.length > 0

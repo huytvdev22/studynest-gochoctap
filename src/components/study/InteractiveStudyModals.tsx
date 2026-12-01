@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Link2,
+  Lock,
   PartyPopper,
   RotateCw,
-  Sparkles,
+  ShieldCheck,
   Turtle,
   Volume2,
   VolumeX,
@@ -13,12 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/ModalPortal';
-import {
-  triggerEncouragingFeedbackBurst,
-  triggerGoodFeedbackBurst,
-  triggerGrandConfetti,
-  triggerMiniConfetti,
-} from '@/lib/confetti';
+import { triggerGrandConfetti } from '@/lib/confetti';
 import type {
   Lesson,
   LessonKeyword,
@@ -39,6 +38,17 @@ import {
   type SrsBucket,
   type SrsReviewRating,
 } from '@/lib/studyAiAndSrs';
+import {
+  buildVerificationPlan,
+  buildVerifiedSummaryNote,
+  computeVerifiedSrsOutcome,
+  determineFlashcardSessionMode,
+  resolveCardTtsLang,
+  type StudyDeckCard,
+  type VerificationPlan,
+} from '@/lib/flashcardVerification';
+
+export type { StudyDeckCard };
 
 export function SrsStatusBadge({
   bucket,
@@ -126,14 +136,6 @@ export function SrsStatusBadge({
   );
 }
 
-export interface StudyDeckCard {
-  lessonId: string;
-  subject: string;
-  unitTitle: string;
-  keyword: LessonKeyword;
-  ttsLang: SupportedTtsLang;
-}
-
 const SRS_FLASHCARD_THEMES: Record<
   SrsBucket,
   {
@@ -188,11 +190,15 @@ const SRS_FLASHCARD_THEMES: Record<
   },
 };
 
+type StudyPhase = 'flashcard' | 'matching' | 'quiz' | 'finished';
+
 export function FlashcardStudyModal({
   title,
   cards,
   srsStates,
   todayStr,
+  distractorPool = [],
+  initialMode = 'auto',
   onClose,
   onSaveProgress,
 }: {
@@ -200,75 +206,128 @@ export function FlashcardStudyModal({
   cards: StudyDeckCard[];
   srsStates: Record<string, SrsCardProgress>;
   todayStr: string;
+  distractorPool?: StudyDeckCard[];
+  initialMode?: 'auto' | 'learn' | 'verify';
   onClose: () => void;
   onSaveProgress: (params: {
     updatedSrsPatch: Record<string, SrsCardProgress>;
     summaryNote: string;
   }) => Promise<void>;
 }) {
+  // Chốt chế độ khởi đầu khi mở modal để không bị đổi phase giữa chừng nếu props cập nhật
+  const [resolvedMode] = useState<'learn' | 'verify'>(() => {
+    if (initialMode === 'learn' || initialMode === 'verify') {
+      return initialMode;
+    }
+    return determineFlashcardSessionMode(cards, srsStates);
+  });
+
+  const [verificationPlan, setVerificationPlan] = useState<VerificationPlan>(() =>
+    buildVerificationPlan({
+      cards,
+      srsStates,
+      distractorPool,
+      todayStr,
+    })
+  );
+
+  const [phase, setPhase] = useState<StudyPhase>(() => {
+    if (resolvedMode === 'verify') {
+      if (verificationPlan.matchingBoards.length > 0) return 'matching';
+      if (verificationPlan.quizItems.length > 0) return 'quiz';
+    }
+    return 'flashcard';
+  });
+
+  const [isReferencePreview, setIsReferencePreview] = useState<boolean>(false);
+  const [refIndex, setRefIndex] = useState<number>(0);
+  const [refFlipped, setRefFlipped] = useState<boolean>(false);
+
+  // Giai đoạn 1: Lật thẻ làm quen
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [flipped, setFlipped] = useState<boolean>(false);
   const [autoSpeechEnabled, setAutoSpeechEnabled] = useState<boolean>(true);
-  const [localPatch, setLocalPatch] = useState<Record<string, SrsCardProgress>>(
-    {}
-  );
-  const [ratingsByKey, setRatingsByKey] = useState<
-    Record<string, SrsReviewRating>
+  const [flashcardChoices, setFlashcardChoices] = useState<
+    Record<string, 'forgot' | 'understood'>
   >({});
-  const [finished, setFinished] = useState<boolean>(false);
-  const [saving, setSaving] = useState<boolean>(false);
-
-  const [clickedRating, setClickedRating] = useState<SrsReviewRating | null>(
-    null
-  );
-  const [cheerFeedback, setCheerFeedback] = useState<{
+  const [fcFeedback, setFcFeedback] = useState<{
+    type: 'forgot' | 'understood';
     text: string;
-    pillClass: string;
-    emoji: string;
   } | null>(null);
   const [slideDirection, setSlideDirection] = useState<'next' | 'prev' | null>(
     null
   );
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Kích hoạt pháo giấy chúc mừng rực rỡ khi hoàn thành toàn bộ bài học
+  // Giai đoạn 2: Nối từ 2 cột
+  const [boardIndex, setBoardIndex] = useState<number>(0);
+  const [selectedLeftKey, setSelectedLeftKey] = useState<string | null>(null);
+  const [matchedKeysOnBoard, setMatchedKeysOnBoard] = useState<string[]>([]);
+  const [completedMatchKeys, setCompletedMatchKeys] = useState<string[]>([]);
+  const [matchMistakenKeys, setMatchMistakenKeys] = useState<string[]>([]);
+  const [matchMistakeCount, setMatchMistakeCount] = useState<number>(0);
+  const [matchErrorPair, setMatchErrorPair] = useState<{
+    leftKey: string;
+    rightKey: string;
+  } | null>(null);
+  const [matchBanner, setMatchBanner] = useState<{
+    type: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const matchErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Giai đoạn 3: Trắc nghiệm ngẫu nhiên đảo chiều
+  const [quizIndex, setQuizIndex] = useState<number>(0);
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizResultsByKey, setQuizResultsByKey] = useState<
+    Record<string, boolean>
+  >({});
+
+  // Giai đoạn 4: Hoàn thành & Lưu
+  const [saving, setSaving] = useState<boolean>(false);
+
   useEffect(() => {
-    if (finished) {
+    if (phase === 'finished') {
       triggerGrandConfetti();
     }
-  }, [finished]);
+  }, [phase]);
 
-  const currentCard = cards[currentIndex] || cards[0];
-  const cardKey = currentCard
-    ? makeSrsCardKey(currentCard.lessonId, currentCard.keyword.term)
-    : '';
-  const effectiveSrs = cardKey ? localPatch[cardKey] || srsStates[cardKey] : undefined;
-  const currentBucket = classifySrsCardBucket(effectiveSrs, todayStr);
-  const srsTheme =
-    SRS_FLASHCARD_THEMES[currentBucket] || SRS_FLASHCARD_THEMES.new;
-  const activeTtsLang = currentCard
-    ? currentCard.keyword.ttsLang !== undefined
-      ? currentCard.keyword.ttsLang
-      : currentCard.ttsLang
-    : '';
-
-  // Dừng phát âm khi component unmount
+  // Dọn dẹp timer và TTS khi unmount
   useEffect(() => {
     return () => {
+      if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+      if (matchErrorTimerRef.current) clearTimeout(matchErrorTimerRef.current);
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
     };
   }, []);
 
-  // Tự động phát âm từ/mẫu câu chính ở mặt trước khi mở flashcard hoặc chuyển thẻ
+  const currentCard = isReferencePreview
+    ? cards[refIndex] || cards[0]
+    : cards[currentIndex] || cards[0];
+  const cardKey = currentCard
+    ? makeSrsCardKey(currentCard.lessonId, currentCard.keyword.term)
+    : '';
+  const effectiveSrs = cardKey ? srsStates[cardKey] : undefined;
+  const currentBucket = classifySrsCardBucket(effectiveSrs, todayStr);
+  const srsTheme =
+    SRS_FLASHCARD_THEMES[currentBucket] || SRS_FLASHCARD_THEMES.new;
+  const activeTtsLang = currentCard ? resolveCardTtsLang(currentCard) : '';
+
+  const currentBoard = verificationPlan.matchingBoards[boardIndex];
+  const currentQuizItem = verificationPlan.quizItems[quizIndex];
+
+  // Tự động phát âm mặt trước khi đang ở chế độ Lật thẻ
   useEffect(() => {
-    // Chỉ tự động đọc từ/mẫu câu ngoại ngữ ở mặt trước; mặt sau để học sinh nhìn nghĩa và ghi chú
+    const activeFlip = isReferencePreview ? refFlipped : flipped;
+    const isFlashcardView = isReferencePreview || phase === 'flashcard';
     if (
       !autoSpeechEnabled ||
-      finished ||
+      !isFlashcardView ||
       !currentCard ||
       !activeTtsLang ||
-      flipped
+      activeFlip
     ) {
       return;
     }
@@ -278,89 +337,264 @@ export function FlashcardStudyModal({
       const timer = setTimeout(() => {
         speakTextWithTts(textToSpeak, activeTtsLang, false);
       }, 140);
-
       return () => clearTimeout(timer);
     }
   }, [
+    phase,
+    isReferencePreview,
     currentIndex,
+    refIndex,
     flipped,
+    refFlipped,
     autoSpeechEnabled,
-    finished,
     currentCard,
     activeTtsLang,
   ]);
 
+  // Tự động phát âm ở câu hỏi trắc nghiệm chiều Từ -> Nghĩa (không lộ đáp án ở chiều Nghĩa -> Từ)
+  useEffect(() => {
+    if (
+      !autoSpeechEnabled ||
+      isReferencePreview ||
+      phase !== 'quiz' ||
+      !currentQuizItem?.spokenText ||
+      !currentQuizItem.spokenLang
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      speakTextWithTts(
+        currentQuizItem.spokenText!,
+        currentQuizItem.spokenLang!,
+        false
+      );
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [phase, isReferencePreview, quizIndex, autoSpeechEnabled, currentQuizItem]);
+
+  // Tính kết quả khách quan của toàn bộ phiên
+  const sessionOutcomes = useMemo(() => {
+    const quizKeySet = new Set(verificationPlan.quizCardKeys);
+    const matchedSet = new Set(completedMatchKeys);
+    const mistakenSet = new Set(matchMistakenKeys);
+
+    return cards.map((card) => {
+      const k = makeSrsCardKey(card.lessonId, card.keyword.term);
+      const prevSrs = srsStates[k];
+      const hasQuiz = quizKeySet.has(k);
+      const quizPassed = quizResultsByKey[k] === true;
+      const quizFailed = quizResultsByKey[k] === false;
+
+      return computeVerifiedSrsOutcome({
+        card,
+        prevSrs,
+        todayStr,
+        hadFlashcardForgot: flashcardChoices[k] === 'forgot',
+        hadMatchMistake: mistakenSet.has(k),
+        hadQuizWrong: quizFailed,
+        passedQuiz: quizPassed,
+        passedMatchOnly: !hasQuiz && matchedSet.has(k),
+      });
+    });
+  }, [
+    cards,
+    srsStates,
+    todayStr,
+    verificationPlan.quizCardKeys,
+    completedMatchKeys,
+    matchMistakenKeys,
+    quizResultsByKey,
+    flashcardChoices,
+  ]);
+
   if (cards.length === 0) return null;
 
-  const handleRateCard = (
-    rating: SrsReviewRating,
-    event?: React.MouseEvent
+  const startVerificationFromFlashcard = (
+    updatedChoices: Record<string, 'forgot' | 'understood'>
   ) => {
-    setClickedRating(rating);
-
-    const origin = event
-      ? { x: event.clientX, y: event.clientY }
-      : undefined;
-
-    // Kích hoạt hiệu ứng Chibi Reaction Emoji bay lên cho từng trường hợp (Bộ Ý Tưởng 4)
-    if (rating === 'easy') {
-      triggerMiniConfetti(origin);
-      setCheerFeedback({
-        text: 'Xuất sắc! Thuộc làu làu rồi!',
-        pillClass: 'bg-emerald-600 text-white shadow-emerald-500/30',
-        emoji: '🏆',
-      });
-    } else if (rating === 'good') {
-      triggerGoodFeedbackBurst(origin);
-      setCheerFeedback({
-        text: 'Giỏi lắm nè! Sắp thuộc làu rồi!',
-        pillClass: 'bg-amber-500 text-white shadow-amber-500/30',
-        emoji: '⭐',
-      });
-    } else if (rating === 'forgot') {
-      triggerEncouragingFeedbackBurst(origin);
-      setCheerFeedback({
-        text: 'Không sao cả, ngày mai nhớ ngay nha!',
-        pillClass: 'bg-rose-500 text-white shadow-rose-500/30',
-        emoji: '🌱',
-      });
-    }
-
-    const nextState = computeNextSrsState({
-      prev: effectiveSrs,
-      rating,
+    const plan = buildVerificationPlan({
+      cards,
+      srsStates,
+      distractorPool,
+      flashcardChoices: updatedChoices,
       todayStr,
-      lessonId: currentCard.lessonId,
-      subject: currentCard.subject,
-      unitTitle: currentCard.unitTitle,
-      keyword: currentCard.keyword,
-      lessonTtsLang: activeTtsLang,
     });
+    setVerificationPlan(plan);
+    setBoardIndex(0);
+    setSelectedLeftKey(null);
+    setMatchedKeysOnBoard([]);
+    setCompletedMatchKeys([]);
+    setMatchMistakenKeys([]);
+    setMatchMistakeCount(0);
+    setMatchBanner(null);
+    setQuizIndex(0);
+    setQuizAnswers({});
+    setQuizResultsByKey({});
 
-    const nextPatch = {
-      ...localPatch,
-      [cardKey]: nextState,
-    };
-    const nextRatings = {
-      ...ratingsByKey,
-      [cardKey]: rating,
-    };
-    setLocalPatch(nextPatch);
-    setRatingsByKey(nextRatings);
+    if (plan.matchingBoards.length > 0) {
+      setPhase('matching');
+    } else if (plan.quizItems.length > 0) {
+      setPhase('quiz');
+    } else {
+      setPhase('finished');
+    }
+  };
 
-    // Chờ 550ms để các emoji chibi nảy lên và học sinh đọc lời khen rồi chuyển thẻ
-    setTimeout(() => {
-      setClickedRating(null);
-      setCheerFeedback(null);
+  const handleFlashcardChoice = (choice: 'forgot' | 'understood') => {
+    if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+
+    const updatedChoices = {
+      ...flashcardChoices,
+      [cardKey]: choice,
+    };
+    setFlashcardChoices(updatedChoices);
+    setFcFeedback(
+      choice === 'forgot'
+        ? {
+            type: 'forgot',
+            text: `Rất trung thực! Hệ thống đã đánh dấu "${currentCard.keyword.term}" để em ôn kỹ hơn.`,
+          }
+        : {
+            type: 'understood',
+            text: `Đã ghi nhận làm quen! Từ "${currentCard.keyword.term}" sẽ vào vòng kiểm chứng.`,
+          }
+    );
+
+    advanceTimerRef.current = setTimeout(() => {
+      setFcFeedback(null);
       setFlipped(false);
 
       if (currentIndex + 1 < cards.length) {
         setSlideDirection('next');
         setCurrentIndex((prev) => prev + 1);
       } else {
-        setFinished(true);
+        startVerificationFromFlashcard(updatedChoices);
       }
-    }, 550);
+    }, 450);
+  };
+
+  const handleSelectMatchRight = (rightKey: string) => {
+    if (!currentBoard || matchedKeysOnBoard.includes(rightKey)) return;
+    if (!selectedLeftKey) {
+      setMatchBanner({
+        type: 'info',
+        text: 'Em hãy bấm chọn 1 thẻ ở cột bên trái trước nhé.',
+      });
+      return;
+    }
+
+    if (selectedLeftKey === rightKey) {
+      const matchedItem = currentBoard.leftItems.find((i) => i.key === rightKey);
+      const nextBoardMatched = [...matchedKeysOnBoard, rightKey];
+      setMatchedKeysOnBoard(nextBoardMatched);
+      setCompletedMatchKeys((prev) =>
+        prev.includes(rightKey) ? prev : [...prev, rightKey]
+      );
+      setSelectedLeftKey(null);
+      setMatchErrorPair(null);
+      setMatchBanner({
+        type: 'success',
+        text: matchedItem
+          ? `Chính xác: "${matchedItem.term}" nghĩa là "${matchedItem.meaning}".`
+          : 'Ghép cặp chính xác!',
+      });
+    } else {
+      const leftItem = currentBoard.leftItems.find(
+        (i) => i.key === selectedLeftKey
+      );
+      setMatchMistakeCount((c) => c + 1);
+      setMatchMistakenKeys((prev) =>
+        prev.includes(selectedLeftKey) ? prev : [...prev, selectedLeftKey]
+      );
+      setMatchErrorPair({ leftKey: selectedLeftKey, rightKey });
+      setSelectedLeftKey(null);
+      setMatchBanner({
+        type: 'error',
+        text: leftItem
+          ? `Chưa khớp rồi, thử lại nhé! Từ "${leftItem.term}" đã được ghi nhận để ôn kỹ hơn.`
+          : 'Chưa khớp rồi, em thử chọn lại nhé!',
+      });
+      if (matchErrorTimerRef.current) clearTimeout(matchErrorTimerRef.current);
+      matchErrorTimerRef.current = setTimeout(() => {
+        setMatchErrorPair(null);
+      }, 650);
+    }
+  };
+
+  const handleNextMatchingStep = () => {
+    setSelectedLeftKey(null);
+    setMatchErrorPair(null);
+    setMatchBanner(null);
+    setMatchedKeysOnBoard([]);
+
+    if (boardIndex + 1 < verificationPlan.matchingBoards.length) {
+      setBoardIndex((idx) => idx + 1);
+    } else if (verificationPlan.quizItems.length > 0) {
+      setPhase('quiz');
+    } else {
+      setPhase('finished');
+    }
+  };
+
+  const handleAnswerVerificationQuiz = (optIndex: number) => {
+    if (!currentQuizItem || quizAnswers[currentQuizItem.id] !== undefined) {
+      return;
+    }
+    const isCorrect = optIndex === currentQuizItem.correctIndex;
+    setQuizAnswers((prev) => ({
+      ...prev,
+      [currentQuizItem.id]: optIndex,
+    }));
+    setQuizResultsByKey((prev) => ({
+      ...prev,
+      [currentQuizItem.cardKey]: isCorrect,
+    }));
+  };
+
+  const handleNextQuizQuestion = () => {
+    if (quizIndex + 1 < verificationPlan.quizItems.length) {
+      setQuizIndex((idx) => idx + 1);
+    } else {
+      setPhase('finished');
+    }
+  };
+
+  const handleRestartSession = () => {
+    if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+    if (matchErrorTimerRef.current) clearTimeout(matchErrorTimerRef.current);
+    const freshPlan = buildVerificationPlan({
+      cards,
+      srsStates,
+      distractorPool,
+      todayStr,
+    });
+    setVerificationPlan(freshPlan);
+    setIsReferencePreview(false);
+    setRefIndex(0);
+    setRefFlipped(false);
+    setCurrentIndex(0);
+    setFlipped(false);
+    setFlashcardChoices({});
+    setFcFeedback(null);
+    setBoardIndex(0);
+    setSelectedLeftKey(null);
+    setMatchedKeysOnBoard([]);
+    setCompletedMatchKeys([]);
+    setMatchMistakenKeys([]);
+    setMatchMistakeCount(0);
+    setMatchErrorPair(null);
+    setMatchBanner(null);
+    setQuizIndex(0);
+    setQuizAnswers({});
+    setQuizResultsByKey({});
+
+    if (resolvedMode === 'verify') {
+      if (freshPlan.matchingBoards.length > 0) setPhase('matching');
+      else if (freshPlan.quizItems.length > 0) setPhase('quiz');
+      else setPhase('flashcard');
+    } else {
+      setPhase('flashcard');
+    }
   };
 
   const handleClose = () => {
@@ -373,19 +607,13 @@ export function FlashcardStudyModal({
   const handleCompleteSession = async () => {
     setSaving(true);
     try {
-      const easyCount = Object.values(ratingsByKey).filter(
-        (r) => r === 'easy'
-      ).length;
-      const goodCount = Object.values(ratingsByKey).filter(
-        (r) => r === 'good'
-      ).length;
-      const forgotCount = Object.values(ratingsByKey).filter(
-        (r) => r === 'forgot'
-      ).length;
-
-      const summaryNote = `Đã ôn xong ${cards.length} thẻ Flashcard (Nhớ kỹ: ${easyCount}, Tạm nhớ: ${goodCount}, Cần ôn lại: ${forgotCount}).`;
+      const updatedSrsPatch: Record<string, SrsCardProgress> = {};
+      for (const outcome of sessionOutcomes) {
+        updatedSrsPatch[outcome.cardKey] = outcome.nextState;
+      }
+      const summaryNote = buildVerifiedSummaryNote(sessionOutcomes);
       await onSaveProgress({
-        updatedSrsPatch: localPatch,
+        updatedSrsPatch,
         summaryNote,
       });
       handleClose();
@@ -394,32 +622,106 @@ export function FlashcardStudyModal({
     }
   };
 
+  // Danh sách các chặng hiển thị trên thanh Stepper
+  const hasMatching = verificationPlan.matchingBoards.length > 0;
+  const hasQuiz = verificationPlan.quizItems.length > 0;
+  const stepperItems: Array<{ id: StudyPhase; label: string }> = [
+    ...(resolvedMode === 'learn'
+      ? [{ id: 'flashcard' as const, label: 'Lật thẻ làm quen' }]
+      : []),
+    ...(hasMatching ? [{ id: 'matching' as const, label: 'Nối từ 2 cột' }] : []),
+    ...(hasQuiz ? [{ id: 'quiz' as const, label: 'Trắc nghiệm' }] : []),
+    { id: 'finished' as const, label: 'Kết quả' },
+  ];
+  const activeStepIdx = stepperItems.findIndex((s) => s.id === phase);
+
+  const isBoardCompleted = Boolean(
+    currentBoard && matchedKeysOnBoard.length === currentBoard.leftItems.length
+  );
+
+  const masteredCount = sessionOutcomes.filter(
+    (o) => o.nextState.level >= 3
+  ).length;
+  const dueSoonCount = sessionOutcomes.filter(
+    (o) => o.nextState.level === 2
+  ).length;
+  const forgotCount = sessionOutcomes.filter(
+    (o) => o.nextState.level <= 1
+  ).length;
+  const firstTryCorrectCount = sessionOutcomes.filter(
+    (o) => !o.hadMistake
+  ).length;
+
+  const activeFlashcardFlipped = isReferencePreview ? refFlipped : flipped;
+  const activeFlashcardIdx = isReferencePreview ? refIndex : currentIndex;
+
   return (
     <ModalDialog
       open={true}
-      onClose={onClose}
+      onClose={handleClose}
       closedBy="closerequest"
       ariaLabel={title}
       className="max-w-2xl"
     >
-      <div className="w-full rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className="w-full rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-brand-700 dark:text-brand-400">
-              {currentCard.subject} • {currentCard.unitTitle}
-            </span>
-            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-brand-700 dark:text-brand-400">
+                {currentCard.subject} • {currentCard.unitTitle}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                  resolvedMode === 'verify'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                    : 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                }`}
+              >
+                {resolvedMode === 'verify' ? (
+                  <>
+                    <ShieldCheck className="h-3 w-3" />
+                    Kiểm chứng ôn tập
+                  </>
+                ) : (
+                  <>
+                    <BookOpen className="h-3 w-3" />
+                    Học &amp; Kiểm chứng
+                  </>
+                )}
+              </span>
+            </div>
+            <h2 className="mt-0.5 text-lg font-extrabold text-slate-900 dark:text-white truncate">
               {title}
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {resolvedMode === 'verify' && phase !== 'finished' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReferencePreview((prev) => !prev);
+                  setRefIndex(0);
+                  setRefFlipped(false);
+                }}
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                  isReferencePreview
+                    ? 'bg-brand-600 text-white'
+                    : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>{isReferencePreview ? 'Quay lại kiểm chứng' : 'Xem lại thẻ'}</span>
+              </button>
+            )}
+
             {activeTtsLang && (
               <button
                 type="button"
                 onClick={() => setAutoSpeechEnabled((prev) => !prev)}
                 title={autoSpeechEnabled ? 'Tắt tự động đọc' : 'Bật tự động đọc phát âm'}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
                   autoSpeechEnabled
                     ? 'border border-brand-300 bg-brand-50 text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300'
                     : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
@@ -428,12 +730,12 @@ export function FlashcardStudyModal({
                 {autoSpeechEnabled ? (
                   <>
                     <Volume2 className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
-                    <span>Tự động đọc: Bật</span>
+                    <span className="hidden sm:inline">Tự đọc: Bật</span>
                   </>
                 ) : (
                   <>
                     <VolumeX className="h-3.5 w-3.5" />
-                    <span>Tự động đọc: Tắt</span>
+                    <span className="hidden sm:inline">Tự đọc: Tắt</span>
                   </>
                 )}
               </button>
@@ -450,71 +752,115 @@ export function FlashcardStudyModal({
           </div>
         </div>
 
-        {finished ? (
-          <div className="py-8 text-center space-y-5 animate-card-next">
-            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-emerald-100 text-emerald-600 shadow-inner dark:bg-emerald-950 dark:text-emerald-400 animate-bounce">
-              <PartyPopper className="h-10 w-10 text-emerald-600 dark:text-emerald-400" />
+        {/* Stepper chặng học */}
+        {!isReferencePreview && stepperItems.length > 1 && (
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 text-[11px] font-bold">
+            {stepperItems.map((stepItem, idx) => {
+              const isCurrent = idx === activeStepIdx;
+              const isDone = idx < activeStepIdx;
+              return (
+                <div key={stepItem.id} className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                      isCurrent
+                        ? 'bg-brand-600 text-white shadow-2xs'
+                        : isDone
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    <span>{idx + 1}.</span>
+                    <span>{stepItem.label}</span>
+                  </span>
+                  {idx < stepperItems.length - 1 && (
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* GIAI ĐOẠN 4: TỔNG KẾT KHÁCH QUAN */}
+        {phase === 'finished' && !isReferencePreview ? (
+          <div className="py-6 text-center space-y-5 animate-card-next">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-emerald-100 text-emerald-600 shadow-inner dark:bg-emerald-950 dark:text-emerald-400">
+              <PartyPopper className="h-8 w-8 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div>
-              <h3 className="text-2xl font-black text-slate-900 dark:text-white">
-                Tuyệt vời! Em đã hoàn thành bộ Flashcard ({cards.length} thẻ)
+              <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                Hoàn thành kiểm chứng ({cards.length} thẻ)
               </h3>
-              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                Hệ thống đã tự động tính toán lịch hẹn ôn lại theo Đường cong quên lãng cho từng thẻ của em.
+              <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                Đúng ngay lần đầu:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {firstTryCorrectCount}/{cards.length} thẻ
+                </strong>
+                . Hệ thống đã cập nhật lịch ôn theo kết quả thực tế của em.
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 max-w-md mx-auto">
+            <div className="grid grid-cols-3 gap-2.5 max-w-md mx-auto">
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 shadow-2xs dark:border-emerald-900 dark:bg-emerald-950/30">
                 <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300">
-                  {
-                    Object.values(ratingsByKey).filter((r) => r === 'easy')
-                      .length
-                  }
+                  {masteredCount}
                 </div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-400">
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-400">
                   <span className="h-2 w-2 rounded-full bg-emerald-500" />
                   Nhớ kỹ (+14 ngày)
                 </div>
               </div>
               <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 shadow-2xs dark:border-amber-900 dark:bg-amber-950/30">
                 <div className="text-2xl font-black text-amber-700 dark:text-amber-300">
-                  {
-                    Object.values(ratingsByKey).filter((r) => r === 'good')
-                      .length
-                  }
+                  {dueSoonCount}
                 </div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-400">
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 dark:text-amber-400">
                   <span className="h-2 w-2 rounded-full bg-amber-500" />
                   Tạm nhớ (+3 ngày)
                 </div>
               </div>
               <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-3 shadow-2xs dark:border-rose-900 dark:bg-rose-950/30">
                 <div className="text-2xl font-black text-rose-700 dark:text-rose-300">
-                  {
-                    Object.values(ratingsByKey).filter((r) => r === 'forgot')
-                      .length
-                  }
+                  {forgotCount}
                 </div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800 dark:text-rose-400">
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 dark:text-rose-400">
                   <span className="h-2 w-2 rounded-full bg-rose-500" />
                   Cần ôn (+1 ngày)
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap justify-center gap-3 pt-2">
+            {forgotCount > 0 && (
+              <div className="max-w-lg mx-auto rounded-2xl border border-rose-200 bg-rose-50/60 p-3.5 text-left dark:border-rose-900/60 dark:bg-rose-950/30 space-y-2">
+                <div className="text-xs font-extrabold text-rose-800 dark:text-rose-300">
+                  Các từ sẽ tự động hiện lại vào ngày mai ({forgotCount} thẻ):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {sessionOutcomes
+                    .filter((o) => o.nextState.level <= 1)
+                    .map((o) => (
+                      <span
+                        key={o.cardKey}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-rose-900 border border-rose-200 dark:bg-slate-900 dark:border-rose-800 dark:text-rose-200"
+                      >
+                        <span>{o.card.keyword.term}</span>
+                        <span className="font-normal opacity-75">
+                          ({o.card.keyword.meaning})
+                        </span>
+                      </span>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  setCurrentIndex(0);
-                  setFlipped(false);
-                  setFinished(false);
-                }}
+                onClick={handleRestartSession}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 active:scale-95 transition dark:border-slate-700 dark:text-slate-300"
               >
                 <RotateCw className="h-4 w-4" />
-                Lật ôn lại lần nữa
+                Luyện lại lần nữa
               </button>
               <button
                 type="button"
@@ -527,12 +873,426 @@ export function FlashcardStudyModal({
               </button>
             </div>
           </div>
+        ) : phase === 'matching' && !isReferencePreview && currentBoard ? (
+          /* GIAI ĐOẠN 2: NỐI TỪ 2 CỘT */
+          <div className="mt-4 space-y-4 animate-card-next">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Link2 className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                  <span>
+                    Nối từ 2 cột
+                    {verificationPlan.matchingBoards.length > 1
+                      ? ` • Bảng ${boardIndex + 1}/${verificationPlan.matchingBoards.length}`
+                      : ''}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Chọn 1 thẻ bên trái rồi ghép với nghĩa đúng ở bên phải.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs font-bold">
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                  Đã nối: {matchedKeysOnBoard.length}/{currentBoard.leftItems.length}
+                </span>
+                {matchMistakeCount > 0 && (
+                  <span className="rounded-full bg-rose-100 px-2.5 py-1 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300">
+                    Nhầm: {matchMistakeCount}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {matchBanner && (
+              <div
+                className={`rounded-xl border px-3.5 py-2 text-xs font-bold flex items-center gap-2 ${
+                  matchBanner.type === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : matchBanner.type === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300'
+                    : 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300'
+                }`}
+              >
+                {matchBanner.type === 'error' ? (
+                  <XCircle className="h-4 w-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                )}
+                <span>{matchBanner.text}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+              {/* Cột trái */}
+              <div className="space-y-2 min-w-0">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Từ / Mẫu câu
+                </div>
+                {currentBoard.leftItems.map((item) => {
+                  const isMatched = matchedKeysOnBoard.includes(item.key);
+                  const isSelected = selectedLeftKey === item.key;
+                  const isError = matchErrorPair?.leftKey === item.key;
+                  return (
+                    <div
+                      key={item.key}
+                      className={`flex items-stretch rounded-2xl border transition ${
+                        isMatched
+                          ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 opacity-85'
+                          : isError
+                          ? 'border-rose-500 bg-rose-50 text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200'
+                          : isSelected
+                          ? 'border-brand-600 bg-brand-50 ring-2 ring-brand-500/30 text-brand-950 dark:bg-brand-950/60 dark:text-brand-100'
+                          : 'border-slate-200 bg-white text-slate-900 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-800/70 dark:text-white'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={isMatched}
+                        onClick={() => {
+                          setSelectedLeftKey((prev) =>
+                            prev === item.key ? null : item.key
+                          );
+                          setMatchErrorPair(null);
+                        }}
+                        className="flex-1 min-w-0 px-3 py-2.5 text-left flex items-center justify-between gap-1.5 disabled:cursor-default"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-extrabold break-words">
+                            {item.term}
+                          </div>
+                          {item.pronunciation && (
+                            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                              {item.pronunciation}
+                            </div>
+                          )}
+                        </div>
+                        {isMatched && (
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        )}
+                      </button>
+
+                      {item.ttsLang && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            speakTextWithTts(item.term, item.ttsLang, false);
+                          }}
+                          title="Nghe phát âm"
+                          aria-label={`Nghe ${item.term}`}
+                          className="shrink-0 px-2 border-l border-slate-200/70 text-slate-500 hover:text-brand-600 dark:border-slate-700 dark:text-slate-400"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Cột phải */}
+              <div className="space-y-2 min-w-0">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Nghĩa / Đáp án
+                </div>
+                {currentBoard.rightItems.map((item) => {
+                  const isMatched = matchedKeysOnBoard.includes(item.key);
+                  const isError = matchErrorPair?.rightKey === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={isMatched}
+                      onClick={() => handleSelectMatchRight(item.key)}
+                      className={`w-full min-h-[52px] rounded-2xl border px-3 py-2.5 text-left flex items-center justify-between gap-2 transition disabled:cursor-default ${
+                        isMatched
+                          ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 opacity-85'
+                          : isError
+                          ? 'border-rose-500 bg-rose-50 text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-100'
+                      }`}
+                    >
+                      <span className="text-xs sm:text-sm font-bold break-words">
+                        {item.meaning}
+                      </span>
+                      {isMatched && (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={!isBoardCompleted}
+                onClick={handleNextMatchingStep}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span>
+                  {boardIndex + 1 < verificationPlan.matchingBoards.length
+                    ? 'Sang bảng nối tiếp theo'
+                    : hasQuiz
+                    ? 'Tiếp tục: Trắc nghiệm ngẫu nhiên'
+                    : 'Xem kết quả'}
+                </span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        ) : phase === 'quiz' && !isReferencePreview && currentQuizItem ? (
+          /* GIAI ĐOẠN 3: TRẮC NGHIỆM NGẪU NHIÊN ĐẢO CHIỀU */
+          (() => {
+            const chosenIdx = quizAnswers[currentQuizItem.id];
+            const isAnswered = chosenIdx !== undefined;
+            const isCorrect = isAnswered && chosenIdx === currentQuizItem.correctIndex;
+            const quizCardTts = resolveCardTtsLang(currentQuizItem.card);
+            const prevCardSrs = srsStates[currentQuizItem.cardKey];
+            const canGraduate = Boolean(
+              prevCardSrs &&
+                prevCardSrs.level >= 2 &&
+                prevCardSrs.lastReviewedDate &&
+                prevCardSrs.lastReviewedDate < todayStr
+            );
+
+            return (
+              <div className="mt-4 space-y-4 animate-card-next">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+                  <span>
+                    Câu kiểm chứng {quizIndex + 1} / {verificationPlan.quizItems.length}
+                  </span>
+                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800 dark:bg-violet-950/70 dark:text-violet-300">
+                    {currentQuizItem.direction === 'meaning_to_term'
+                      ? 'Đảo chiều: Nghĩa -> Từ'
+                      : 'Từ -> Chọn nghĩa'}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-brand-500 transition-all duration-300"
+                    style={{
+                      width: `${Math.round(
+                        ((quizIndex + 1) / verificationPlan.quizItems.length) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/40">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                      {currentQuizItem.prompt}
+                    </div>
+                    {currentQuizItem.spokenText && currentQuizItem.spokenLang && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakTextWithTts(
+                              currentQuizItem.spokenText!,
+                              currentQuizItem.spokenLang!,
+                              false
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-700"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" />
+                          Nghe
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakTextWithTts(
+                              currentQuizItem.spokenText!,
+                              currentQuizItem.spokenLang!,
+                              true
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-xl border border-brand-300 bg-white px-2.5 py-1.5 text-xs font-bold text-brand-800 hover:bg-brand-50 dark:border-brand-800 dark:bg-slate-900 dark:text-brand-300"
+                        >
+                          <Turtle className="h-3.5 w-3.5" />
+                          Chậm
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {currentQuizItem.options.map((opt, optIdx) => {
+                      const isOptionCorrect = optIdx === currentQuizItem.correctIndex;
+                      const isPicked = chosenIdx === optIdx;
+                      const showAudio = shouldShowQuizOptionAudio(opt, quizCardTts);
+
+                      let optClass =
+                        'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+                      if (isAnswered) {
+                        if (isOptionCorrect) {
+                          optClass =
+                            'border-emerald-600 bg-emerald-50 text-emerald-950 font-extrabold dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-200';
+                        } else if (isPicked) {
+                          optClass =
+                            'border-rose-500 bg-rose-50 text-rose-900 line-through dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200';
+                        } else {
+                          optClass =
+                            'border-slate-200 bg-white/60 text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500';
+                        }
+                      }
+
+                      return (
+                        <div
+                          key={optIdx}
+                          className={`flex items-stretch rounded-2xl border text-xs sm:text-sm font-semibold transition ${optClass}`}
+                        >
+                          <button
+                            type="button"
+                            disabled={isAnswered}
+                            onClick={() => handleAnswerVerificationQuiz(optIdx)}
+                            className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 text-left rounded-l-2xl disabled:cursor-default"
+                          >
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                              {String.fromCharCode(65 + optIdx)}
+                            </span>
+                            <span className="flex-1 break-words">{opt}</span>
+                            {isAnswered && isOptionCorrect && (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            )}
+                            {isAnswered && isPicked && !isOptionCorrect && (
+                              <XCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                            )}
+                          </button>
+
+                          {showAudio && (
+                            <button
+                              type="button"
+                              onClick={() => speakTextWithTts(opt, quizCardTts, false)}
+                              title={`Nghe đáp án ${String.fromCharCode(65 + optIdx)}`}
+                              className="shrink-0 px-2.5 border-l border-slate-200/80 text-slate-500 hover:text-brand-600 dark:border-slate-700 dark:text-slate-400"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Phản hồi sau khi chọn */}
+                  {isAnswered && (
+                    isCorrect ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900 flex items-center gap-2 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                        <span>
+                          {canGraduate
+                            ? 'Chính xác! Thẻ này đã vượt qua kiểm chứng ở ngày ôn mới và đạt Đã nhớ kỹ (+14 ngày).'
+                            : 'Chính xác! Ghi nhận Tạm nhớ (+3 ngày) và sẽ chốt Đã nhớ kỹ ở lần ôn tới.'}
+                        </span>
+                      </div>
+                    ) : (
+                      /* Bung lại thẻ Flashcard đầy đủ khi trả lời sai */
+                      <div className="rounded-2xl border border-rose-300 bg-rose-50/80 p-4 space-y-2.5 dark:border-rose-900 dark:bg-rose-950/35">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800 dark:text-rose-300">
+                            <XCircle className="h-4 w-4" />
+                            Chưa đúng — Xem lại thẻ ghi nhớ ngay bên dưới:
+                          </span>
+                          <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                            Tự động xếp Cần ôn (+1 ngày)
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1.5 dark:border-slate-800 dark:bg-slate-900">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="text-base font-black text-slate-900 dark:text-white">
+                                {currentQuizItem.card.keyword.term}
+                              </span>
+                              {currentQuizItem.card.keyword.pronunciation && (
+                                <span className="ml-2 text-xs font-mono text-brand-700 dark:text-brand-400">
+                                  {currentQuizItem.card.keyword.pronunciation}
+                                </span>
+                              )}
+                            </div>
+                            {quizCardTts && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakTextWithTts(
+                                      currentQuizItem.card.keyword.term,
+                                      quizCardTts,
+                                      false
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 dark:bg-brand-950 dark:text-brand-300"
+                                >
+                                  <Volume2 className="h-3 w-3" />
+                                  Nghe
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakTextWithTts(
+                                      currentQuizItem.card.keyword.term,
+                                      quizCardTts,
+                                      true
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                >
+                                  <Turtle className="h-3 w-3" />
+                                  Chậm
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-sm font-extrabold text-brand-700 dark:text-brand-300">
+                            Nghĩa: {currentQuizItem.card.keyword.meaning}
+                          </div>
+                          {currentQuizItem.card.keyword.example && (
+                            <div className="text-xs text-slate-600 dark:text-slate-400">
+                              Ví dụ: {currentQuizItem.card.keyword.example}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={!isAnswered}
+                    onClick={handleNextQuizQuestion}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <span>
+                      {quizIndex + 1 < verificationPlan.quizItems.length
+                        ? 'Câu tiếp theo'
+                        : 'Xem kết quả tổng kết'}
+                    </span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()
         ) : (
-          <div className="mt-4 space-y-5">
+          /* GIAI ĐOẠN 1 (LÀM QUEN) HOẶC CHẾ ĐỘ XEM LẠI THẺ THAM KHẢO */
+          <div className="mt-4 space-y-4">
+            {isReferencePreview && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900 flex items-center justify-between gap-2 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <span>
+                  Đang xem lại thẻ tham khảo (không tính điểm Đã nhớ). Bấm &ldquo;Quay lại kiểm chứng&rdquo; để tiếp tục.
+                </span>
+              </div>
+            )}
+
             {/* Thanh tiến độ */}
             <div className="flex items-center justify-between text-xs font-bold text-slate-500">
               <span>
-                Thẻ {currentIndex + 1} / {cards.length}
+                Thẻ {activeFlashcardIdx + 1} / {cards.length}
               </span>
               <SrsStatusBadge
                 bucket={currentBucket}
@@ -543,14 +1303,14 @@ export function FlashcardStudyModal({
               <div
                 className="h-full rounded-full bg-brand-500 transition-all duration-300 shadow-xs"
                 style={{
-                  width: `${Math.round(((currentIndex + 1) / cards.length) * 100)}%`,
+                  width: `${Math.round(((activeFlashcardIdx + 1) / cards.length) * 100)}%`,
                 }}
               />
             </div>
 
-            {/* Thẻ Flashcard chính với hiệu ứng chuyển thẻ và 3D Flip mượt mà tương thích Safari/WebKit */}
+            {/* Thẻ Flashcard chính với 3D Flip */}
             <div
-              key={currentIndex}
+              key={`${isReferencePreview ? 'ref' : 'learn'}_${activeFlashcardIdx}`}
               className={`w-full ${
                 slideDirection === 'next'
                   ? 'animate-card-next'
@@ -559,26 +1319,33 @@ export function FlashcardStudyModal({
                   : ''
               }`}
             >
-              <div className="perspective-1000 w-full min-h-[290px] select-none">
+              <div className="perspective-1000 w-full min-h-[270px] select-none">
                 <div
-                  onClick={() => setFlipped((f) => !f)}
+                  onClick={() =>
+                    isReferencePreview
+                      ? setRefFlipped((f) => !f)
+                      : setFlipped((f) => !f)
+                  }
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setFlipped((f) => !f);
+                      if (isReferencePreview) setRefFlipped((f) => !f);
+                      else setFlipped((f) => !f);
                     }
                   }}
-                  aria-label={flipped ? 'Lật về mặt trước' : 'Lật xem mặt sau'}
-                  className={`relative w-full min-h-[290px] cursor-pointer transition-transform duration-500 preserve-3d ${
-                    flipped ? 'rotate-y-180' : ''
+                  aria-label={
+                    activeFlashcardFlipped ? 'Lật về mặt trước' : 'Lật xem mặt sau'
+                  }
+                  className={`relative w-full min-h-[270px] cursor-pointer transition-transform duration-500 preserve-3d ${
+                    activeFlashcardFlipped ? 'rotate-y-180' : ''
                   }`}
                 >
-                  {/* Mặt trước của Thẻ Flashcard */}
+                  {/* Mặt trước */}
                   <div
                     className={`absolute inset-0 w-full h-full backface-hidden rounded-3xl ${srsTheme.frontBorder} ${srsTheme.frontBg} p-6 sm:p-8 flex flex-col items-center justify-center text-center shadow-md hover:shadow-lg transition-all duration-300 ${
-                      flipped
+                      activeFlashcardFlipped
                         ? 'opacity-0 invisible pointer-events-none'
                         : 'opacity-100 visible pointer-events-auto'
                     }`}
@@ -608,7 +1375,6 @@ export function FlashcardStudyModal({
                         </div>
                       )}
 
-                      {/* Nút phát âm ngoại ngữ (chỉ hiện khi có ttsLang) */}
                       {activeTtsLang && (
                         <div
                           className="flex flex-wrap items-center justify-center gap-2 pt-2"
@@ -644,17 +1410,13 @@ export function FlashcardStudyModal({
                           </button>
                         </div>
                       )}
-
-                      <div className="pt-2 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                        Chạm vào thẻ hoặc bấm nút Lật bên dưới để xem nghĩa
-                      </div>
                     </div>
                   </div>
 
-                  {/* Mặt sau của Thẻ Flashcard */}
+                  {/* Mặt sau */}
                   <div
                     className={`absolute inset-0 w-full h-full backface-hidden rotate-y-180 rounded-3xl ${srsTheme.backBorder} ${srsTheme.backBg} p-6 sm:p-8 flex flex-col items-center justify-center text-center shadow-md hover:shadow-lg transition-all duration-300 overflow-y-auto ${
-                      !flipped
+                      !activeFlashcardFlipped
                         ? 'opacity-0 invisible pointer-events-none'
                         : 'opacity-100 visible pointer-events-auto'
                     }`}
@@ -700,128 +1462,136 @@ export function FlashcardStudyModal({
                         </button>
                       </div>
 
-                      {currentCard.keyword.example && (() => {
-                        const exampleTtsLang = detectTextTtsLang(
-                          currentCard.keyword.example,
-                          activeTtsLang
-                        );
-                        const isExampleVi = isVietnameseText(
-                          currentCard.keyword.example
-                        );
+                      {currentCard.keyword.example &&
+                        (() => {
+                          const exampleTtsLang = detectTextTtsLang(
+                            currentCard.keyword.example,
+                            activeTtsLang
+                          );
+                          const isExampleVi = isVietnameseText(
+                            currentCard.keyword.example
+                          );
 
-                        return (
-                          <div className="rounded-2xl bg-white/90 p-3.5 text-xs sm:text-sm text-slate-700 border border-slate-200/80 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 shadow-2xs text-left">
-                            <strong>Ví dụ / Ghi chú:</strong>{' '}
-                            {currentCard.keyword.example}
-                            {exampleTtsLang && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  speakTextWithTts(
-                                    currentCard.keyword.example,
-                                    exampleTtsLang,
-                                    false
-                                  );
-                                }}
-                                className="ml-2 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline active:scale-95 dark:text-brand-400"
-                              >
-                                <Volume2 className="h-3.5 w-3.5" />
-                                {isExampleVi
-                                  ? 'Đọc ghi chú'
-                                  : `Đọc câu (${exampleTtsLang})`}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })()}
+                          return (
+                            <div className="rounded-2xl bg-white/90 p-3.5 text-xs sm:text-sm text-slate-700 border border-slate-200/80 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 shadow-2xs text-left">
+                              <strong>Ví dụ / Ghi chú:</strong>{' '}
+                              {currentCard.keyword.example}
+                              {exampleTtsLang && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    speakTextWithTts(
+                                      currentCard.keyword.example,
+                                      exampleTtsLang,
+                                      false
+                                    );
+                                  }}
+                                  className="ml-2 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline active:scale-95 dark:text-brand-400"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                  {isExampleVi
+                                    ? 'Đọc ghi chú'
+                                    : `Đọc câu (${exampleTtsLang})`}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                     </div>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* 3 Nút tự đánh giá theo Đường cong quên lãng */}
-            <div className="relative space-y-2">
-              {cheerFeedback && (
-                <div className="absolute -top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none transition-all duration-200 animate-bounce">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold shadow-lg ${cheerFeedback.pillClass}`}
-                  >
-                    <span>{cheerFeedback.emoji}</span>
-                    <span>{cheerFeedback.text}</span>
-                  </span>
+            {/* Khu vực hành động: Bắt buộc lật mới hiện nút đánh giá ở chế độ Learn */}
+            {!isReferencePreview && (
+              !flipped ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center space-y-3 dark:border-slate-700 dark:bg-slate-800/40">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>
+                      Em thử tự nhẩm nghĩa trước khi lật thẻ nhé — nút tiếp tục sẽ mở ở mặt sau.
+                    </span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setFlipped(true)}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 py-2.5 text-sm font-extrabold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition"
+                    >
+                      <RotateCw className="h-4 w-4" />
+                      Lật xem nghĩa / đáp án
+                    </button>
+                  </div>
                 </div>
-              )}
-              <div className="text-center text-xs font-bold text-slate-500">
-                Đánh giá mức độ nhớ của em để hẹn ngày ôn lại (Đường cong quên lãng):
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <button
-                  type="button"
-                  onClick={(e) => handleRateCard('forgot', e)}
-                  className={`group relative flex flex-col items-center rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-rose-900 transition-all duration-150 hover:bg-rose-100 hover:shadow-md hover:-translate-y-0.5 active:scale-95 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200 ${
-                    clickedRating === 'forgot'
-                      ? 'animate-btn-shake ring-4 ring-rose-400/50'
-                      : ''
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
-                    <span className="h-2 w-2 rounded-full bg-rose-500" />
-                    Chưa thuộc / Hay quên
-                  </span>
-                  <span className="mt-0.5 text-[11px] opacity-80">
-                    Ôn lại vào ngày mai (+1 ngày)
-                  </span>
-                </button>
+              ) : (
+                <div className="space-y-2.5">
+                  {fcFeedback ? (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2 text-center text-xs font-bold ${
+                        fcFeedback.type === 'forgot'
+                          ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      }`}
+                    >
+                      {fcFeedback.text}
+                    </div>
+                  ) : (
+                    <div className="text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      Chọn mức làm quen (hệ thống sẽ kiểm chứng lại ở chặng sau):
+                    </div>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={(e) => handleRateCard('good', e)}
-                  className={`group relative flex flex-col items-center rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-amber-950 transition-all duration-150 hover:bg-amber-100 hover:shadow-md hover:-translate-y-0.5 active:scale-95 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 ${
-                    clickedRating === 'good'
-                      ? 'animate-btn-pop ring-4 ring-amber-400/50'
-                      : ''
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
-                    <span className="h-2 w-2 rounded-full bg-amber-500" />
-                    Tạm nhớ
-                  </span>
-                  <span className="mt-0.5 text-[11px] opacity-80">
-                    Ôn lại sau 3 – 7 ngày
-                  </span>
-                </button>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(fcFeedback)}
+                      onClick={() => handleFlashcardChoice('forgot')}
+                      className="flex flex-col items-center rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-rose-900 transition hover:bg-rose-100 active:scale-95 disabled:opacity-60 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                        <span className="h-2 w-2 rounded-full bg-rose-500" />
+                        Chưa thuộc (ôn kỹ hơn)
+                      </span>
+                      <span className="mt-0.5 text-[11px] opacity-80">
+                        Đưa vào danh sách ưu tiên ôn lại
+                      </span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={(e) => handleRateCard('easy', e)}
-                  className={`group relative flex flex-col items-center rounded-2xl border-2 border-emerald-400 bg-emerald-50 px-4 py-3 text-emerald-950 shadow-xs transition-all duration-150 hover:bg-emerald-100 hover:shadow-md hover:-translate-y-0.5 active:scale-95 dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-200 ${
-                    clickedRating === 'easy'
-                      ? 'animate-btn-pop ring-4 ring-emerald-500/60 scale-105'
-                      : ''
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
-                    <Sparkles className="h-3.5 w-3.5 text-amber-500 animate-pulse" />
-                    Đã nhớ kỹ
-                  </span>
-                  <span className="mt-0.5 text-[11px] font-semibold text-emerald-700/90 dark:text-emerald-400">
-                    Ôn lại sau 14 – 30 ngày
-                  </span>
-                </button>
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(fcFeedback)}
+                      onClick={() => handleFlashcardChoice('understood')}
+                      className="flex flex-col items-center rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-950 transition hover:bg-emerald-100 active:scale-95 disabled:opacity-60 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                        Đã hiểu (vào vòng kiểm chứng)
+                      </span>
+                      <span className="mt-0.5 text-[11px] opacity-80">
+                        Vượt qua Nối từ &amp; Trắc nghiệm để ghi nhận nhớ
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
 
-            {/* Điều hướng qua lại giữa các thẻ */}
+            {/* Điều hướng qua lại */}
             <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
               <button
                 type="button"
-                disabled={currentIndex === 0}
+                disabled={activeFlashcardIdx === 0}
                 onClick={() => {
                   setSlideDirection('prev');
-                  setFlipped(false);
-                  setCurrentIndex((i) => Math.max(0, i - 1));
+                  if (isReferencePreview) {
+                    setRefFlipped(false);
+                    setRefIndex((i) => Math.max(0, i - 1));
+                  } else {
+                    setFlipped(false);
+                    setCurrentIndex((i) => Math.max(0, i - 1));
+                  }
                 }}
                 className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 active:scale-95 transition disabled:opacity-40 dark:text-slate-300"
               >
@@ -830,25 +1600,41 @@ export function FlashcardStudyModal({
 
               <button
                 type="button"
-                onClick={() => setFlipped((f) => !f)}
+                onClick={() =>
+                  isReferencePreview
+                    ? setRefFlipped((f) => !f)
+                    : setFlipped((f) => !f)
+                }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200 active:scale-95 transition dark:bg-slate-800 dark:text-slate-200"
               >
                 <RotateCw className="h-3.5 w-3.5 text-slate-500" />
-                {flipped ? 'Lật về mặt trước' : 'Lật xem nghĩa / đáp án'}
+                {activeFlashcardFlipped
+                  ? 'Lật về mặt trước'
+                  : 'Lật xem nghĩa / đáp án'}
               </button>
 
-              <button
-                type="button"
-                disabled={currentIndex >= cards.length - 1}
-                onClick={() => {
-                  setSlideDirection('next');
-                  setFlipped(false);
-                  setCurrentIndex((i) => Math.min(cards.length - 1, i + 1));
-                }}
-                className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 active:scale-95 transition disabled:opacity-40 dark:text-slate-300"
-              >
-                Thẻ tiếp <ChevronRight className="h-4 w-4" />
-              </button>
+              {isReferencePreview ? (
+                <button
+                  type="button"
+                  disabled={refIndex >= cards.length - 1}
+                  onClick={() => {
+                    setSlideDirection('next');
+                    setRefFlipped(false);
+                    setRefIndex((i) => Math.min(cards.length - 1, i + 1));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-100 active:scale-95 transition disabled:opacity-40 dark:text-slate-300"
+                >
+                  Thẻ tiếp <ChevronRight className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => startVerificationFromFlashcard(flashcardChoices)}
+                  className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-brand-700 hover:bg-brand-50 active:scale-95 transition dark:text-brand-300 dark:hover:bg-brand-950/40"
+                >
+                  Kiểm chứng ngay <ChevronRight className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
         )}

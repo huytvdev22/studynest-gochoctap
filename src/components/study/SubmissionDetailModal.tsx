@@ -5,7 +5,10 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Eye,
+  EyeOff,
   Layers,
+  RotateCcw,
   Sparkles,
   Star,
   Turtle,
@@ -28,11 +31,15 @@ import type {
 import { formatVietnameseDate, getTodayAndTomorrow } from '@/lib/date';
 import {
   classifySrsCardBucket,
+  computeNextSrsState,
   inferDefaultTtsLang,
   speakTextWithTts,
 } from '@/lib/studyAiAndSrs';
 import { buildSubmissionFlashcardEntries } from '@/lib/studyCalendar';
-import { getStudentSrsStates } from '@/services/studyNestService';
+import {
+  getStudentSrsStates,
+  overrideStudentSrsCardByInstructor,
+} from '@/services/studyNestService';
 import { SrsStatusBadge } from '@/components/study/InteractiveStudyModals';
 
 interface SubmissionDetailModalProps {
@@ -48,6 +55,10 @@ interface SubmissionDetailModalProps {
     stars: number,
     comment: string
   ) => Promise<void>;
+  onStudentSrsUpdated?: (
+    studentUid: string,
+    updatedSrs: Record<string, SrsCardProgress>
+  ) => void;
   isConfirming?: boolean;
 }
 
@@ -60,6 +71,7 @@ export function SubmissionDetailModal({
   isInstructorOrOwner,
   onClose,
   onConfirm,
+  onStudentSrsUpdated,
   isConfirming = false,
 }: SubmissionDetailModalProps) {
   const defaultStars =
@@ -72,6 +84,15 @@ export function SubmissionDetailModal({
   );
   const [studentSrs, setStudentSrs] = useState<Record<string, SrsCardProgress>>({});
   const [loadingSrs, setLoadingSrs] = useState<boolean>(false);
+  const [oralHideMeaning, setOralHideMeaning] = useState<boolean>(false);
+  const [overridingKey, setOverridingKey] = useState<string | null>(null);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [overriddenOriginals, setOverriddenOriginals] = useState<
+    Record<string, SrsCardProgress | undefined>
+  >({});
+  const [localCardOverrides, setLocalCardOverrides] = useState<
+    Record<string, SrsCardProgress | null>
+  >({});
 
   const { today } = getTodayAndTomorrow(new Date(), studyClass.timezone);
 
@@ -556,14 +577,48 @@ export function SubmissionDetailModal({
             {/* PHẦN 2: BỘ FLASHCARD */}
             {isFlashcard && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Danh sách thẻ đã ôn ({flashcardEntries.length} thẻ)
-                  </h3>
-                  {loadingSrs && (
-                    <span className="text-xs text-slate-400">Đang tải lịch sử nhớ SRS...</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Danh sách thẻ đã ôn ({flashcardEntries.length} thẻ)
+                    </h3>
+                    {loadingSrs && (
+                      <span className="text-xs text-slate-400">
+                        Đang tải lịch sử nhớ SRS...
+                      </span>
+                    )}
+                  </div>
+
+                  {isInstructorOrOwner && flashcardEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOralHideMeaning((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                        oralHideMeaning
+                          ? 'border-brand-600 bg-brand-600 text-white shadow-2xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-brand-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {oralHideMeaning ? (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Đang ẩn nghĩa (Bấm để hiện)</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          <span>Hỏi miệng (Ẩn nghĩa)</span>
+                        </>
+                      )}
+                    </button>
                   )}
                 </div>
+
+                {overrideError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300">
+                    {overrideError}
+                  </div>
+                )}
 
                 {flashcardEntries.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
@@ -575,13 +630,24 @@ export function SubmissionDetailModal({
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {flashcardEntries.map((entry, idx) => {
                       const card = entry.keyword;
-                      const srsProg = entry.srsProg;
+                      const hasLocalOverride = Object.prototype.hasOwnProperty.call(
+                        localCardOverrides,
+                        entry.key
+                      );
+                      const srsProg = hasLocalOverride
+                        ? localCardOverrides[entry.key] || undefined
+                        : entry.srsProg;
                       const effectiveRating = srsProg?.lastRating;
                       const srsBucket = srsProg
                         ? classifySrsCardBucket(srsProg, today)
                         : 'new';
 
                       const cardLang = entry.ttsLang;
+                      const isOverriddenInSession = Object.prototype.hasOwnProperty.call(
+                        overriddenOriginals,
+                        entry.key
+                      );
+                      const isBusy = overridingKey === entry.key;
 
                       const cardBorderClass =
                         effectiveRating === 'forgot' || srsBucket === 'struggling'
@@ -591,6 +657,107 @@ export function SubmissionDetailModal({
                           : effectiveRating === 'easy' || srsBucket === 'mastered'
                           ? 'border-emerald-300 bg-white dark:border-emerald-900/60 dark:bg-slate-900'
                           : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900';
+
+                      const handleDemoteCard = async () => {
+                        setOverridingKey(entry.key);
+                        setOverrideError(null);
+                        try {
+                          const targetLessonId =
+                            srsProg?.lessonId ||
+                            card.sourceLessonId ||
+                            assignment?.lessonId ||
+                            lesson?.id ||
+                            (entry.key.includes('::')
+                              ? entry.key.split('::')[0]
+                              : 'flashcard_general');
+                          const nextState = computeNextSrsState({
+                            prev: srsProg,
+                            rating: 'forgot',
+                            todayStr: today,
+                            lessonId: targetLessonId,
+                            subject: entry.subject || 'Chung',
+                            unitTitle: entry.unitTitle || 'Chung',
+                            keyword: card,
+                            lessonTtsLang: cardLang,
+                          });
+                          const targetKey = entry.key.includes('::')
+                            ? entry.key
+                            : nextState.key;
+                          const finalState: SrsCardProgress = {
+                            ...nextState,
+                            key: targetKey,
+                          };
+
+                          const merged = await overrideStudentSrsCardByInstructor({
+                            classId: studyClass.id,
+                            studentUid: record.studentUid,
+                            studentName: record.studentName,
+                            todayDateStr: today,
+                            cardKey: targetKey,
+                            nextState: finalState,
+                            submissionRecordId: record.id,
+                          });
+
+                          setOverriddenOriginals((prev) => ({
+                            ...prev,
+                            [entry.key]: srsProg,
+                          }));
+                          setLocalCardOverrides((prev) => ({
+                            ...prev,
+                            [entry.key]: finalState,
+                          }));
+                          setStudentSrs(merged);
+                          onStudentSrsUpdated?.(record.studentUid, merged);
+                        } catch (err) {
+                          console.error('Lỗi khi hạ mức nhớ thẻ SRS:', err);
+                          setOverrideError(
+                            'Không thể cập nhật trạng thái thẻ. Vui lòng thử lại.'
+                          );
+                        } finally {
+                          setOverridingKey(null);
+                        }
+                      };
+
+                      const handleUndoDemote = async () => {
+                        setOverridingKey(entry.key);
+                        setOverrideError(null);
+                        try {
+                          const originalState = overriddenOriginals[entry.key];
+                          const targetKey =
+                            originalState?.key ||
+                            (entry.key.includes('::')
+                              ? entry.key
+                              : srsProg?.key || entry.key);
+                          const merged = await overrideStudentSrsCardByInstructor({
+                            classId: studyClass.id,
+                            studentUid: record.studentUid,
+                            studentName: record.studentName,
+                            todayDateStr: today,
+                            cardKey: targetKey,
+                            nextState: originalState,
+                            submissionRecordId: record.id,
+                          });
+
+                          setOverriddenOriginals((prev) => {
+                            const next = { ...prev };
+                            delete next[entry.key];
+                            return next;
+                          });
+                          setLocalCardOverrides((prev) => ({
+                            ...prev,
+                            [entry.key]: originalState || null,
+                          }));
+                          setStudentSrs(merged);
+                          onStudentSrsUpdated?.(record.studentUid, merged);
+                        } catch (err) {
+                          console.error('Lỗi khi hoàn tác trạng thái thẻ:', err);
+                          setOverrideError(
+                            'Không thể hoàn tác trạng thái thẻ. Vui lòng thử lại.'
+                          );
+                        } finally {
+                          setOverridingKey(null);
+                        }
+                      };
 
                       return (
                         <div
@@ -632,36 +799,84 @@ export function SubmissionDetailModal({
                               </div>
                             )}
 
-                            <p className="mt-1 text-xs font-semibold text-brand-700 dark:text-brand-300">
-                              {card.meaning}
-                            </p>
+                            {oralHideMeaning ? (
+                              <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-400">
+                                <EyeOff className="h-3.5 w-3.5" />
+                                <span>Đang ẩn nghĩa để hỏi miệng</span>
+                              </div>
+                            ) : (
+                              <>
+                                <p className="mt-1 text-xs font-semibold text-brand-700 dark:text-brand-300">
+                                  {card.meaning}
+                                </p>
 
-                            {card.example && (
-                              <p className="mt-1.5 text-[11px] italic text-slate-500 dark:text-slate-400">
-                                “{card.example}”
-                              </p>
+                                {card.example && (
+                                  <p className="mt-1.5 text-[11px] italic text-slate-500 dark:text-slate-400">
+                                    “{card.example}”
+                                  </p>
+                                )}
+                              </>
                             )}
                           </div>
 
-                          {/* Nút phát âm Web Speech API */}
-                          {cardLang && (
-                            <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-                              <button
-                                type="button"
-                                onClick={() => speakTextWithTts(card.term, cardLang, false)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-100 dark:bg-brand-950 dark:text-brand-300 transition"
-                              >
-                                <Volume2 className="h-3.5 w-3.5" />
-                                <span>Phát âm</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => speakTextWithTts(card.term, cardLang, true)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 transition"
-                              >
-                                <Turtle className="h-3.5 w-3.5" />
-                                <span>Chậm</span>
-                              </button>
+                          {/* Nút phát âm Web Speech API + Nút hạ mức nhớ hỏi miệng cho Giáo viên */}
+                          {(cardLang || isInstructorOrOwner) && (
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                              <div className="flex items-center gap-1.5">
+                                {cardLang && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        speakTextWithTts(card.term, cardLang, false)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 hover:bg-brand-100 dark:bg-brand-950 dark:text-brand-300 transition"
+                                    >
+                                      <Volume2 className="h-3.5 w-3.5" />
+                                      <span>Phát âm</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        speakTextWithTts(card.term, cardLang, true)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 transition"
+                                    >
+                                      <Turtle className="h-3.5 w-3.5" />
+                                      <span>Chậm</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+
+                              {isInstructorOrOwner && (
+                                isOverriddenInSession ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleUndoDemote()}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 transition"
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                    <span>{isBusy ? 'Đang lưu...' : 'Hoàn tác'}</span>
+                                  </button>
+                                ) : effectiveRating !== 'forgot' &&
+                                  srsBucket !== 'struggling' ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDemoteCard()}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300 transition"
+                                  >
+                                    <XCircle className="h-3 w-3" />
+                                    <span>
+                                      {isBusy
+                                        ? 'Đang hạ...'
+                                        : 'Chưa hiểu -> Hạ về Cần ôn'}
+                                    </span>
+                                  </button>
+                                ) : null
+                              )}
                             </div>
                           )}
                         </div>

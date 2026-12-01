@@ -57,6 +57,7 @@ import {
   QuizTakeModal,
   type StudyDeckCard,
 } from '@/components/study/InteractiveStudyModals';
+import { buildDeckCardsFromLessons } from '@/lib/flashcardVerification';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
 import {
   ScheduleStudyModal,
@@ -923,6 +924,7 @@ export function SessionsAndTasksPage() {
           })}
           srsStates={activeSrsStates}
           todayStr={today}
+          distractorPool={buildDeckCardsFromLessons(lessons)}
           onClose={() => setActiveFlashcardTask(null)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             const currentTask = activeFlashcardTask;
@@ -966,6 +968,7 @@ export function SessionsAndTasksPage() {
           cards={activeSrsPractice.cards}
           srsStates={activeSrsStates}
           todayStr={today}
+          distractorPool={buildDeckCardsFromLessons(lessons)}
           onClose={() => setActiveSrsPractice(null)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             setActiveSrsPractice(null);
@@ -1126,6 +1129,10 @@ export function SessionsAndTasksPage() {
             } finally {
               setSubmittingId(null);
             }
+          }}
+          onStudentSrsUpdated={(sUid, updatedSrs) => {
+            setSrsByStudent((prev) => ({ ...prev, [sUid]: updatedSrs }));
+            void loadAll();
           }}
           isConfirming={submittingId === viewingRecord.id}
         />

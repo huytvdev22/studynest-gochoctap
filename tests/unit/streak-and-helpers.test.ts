@@ -56,6 +56,13 @@ import {
   buildMonthlyContributionActivity,
   computeStudentAchievements,
 } from '@/lib/learningProfile';
+import {
+  buildVerificationPlan,
+  buildVerifiedSummaryNote,
+  computeVerifiedSrsOutcome,
+  determineFlashcardSessionMode,
+  type StudyDeckCard,
+} from '@/lib/flashcardVerification';
 import { Timestamp } from 'firebase/firestore';
 import type {
   Assignment,
@@ -1180,6 +1187,281 @@ describe('Quiz Attempt History (Lưu các lần làm bài)', () => {
       score: 20,
       total: 20,
     });
+  });
+});
+
+describe('Flashcard Verification Flow & SRS Anti-Cheat Gate', () => {
+  const sampleDeck: StudyDeckCard[] = [
+    {
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      ttsLang: 'en-US',
+      keyword: {
+        term: 'eraser',
+        meaning: 'cục tẩy',
+        example: 'I have a white eraser.',
+        cardType: 'vocab',
+      },
+    },
+    {
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      ttsLang: 'en-US',
+      keyword: {
+        term: 'marker',
+        meaning: 'bút dạ',
+        example: 'This is a blue marker.',
+        cardType: 'vocab',
+      },
+    },
+    {
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      ttsLang: 'en-US',
+      keyword: {
+        term: 'notebook',
+        meaning: 'quyển vở',
+        example: 'Open your notebook.',
+        cardType: 'vocab',
+      },
+    },
+    {
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      ttsLang: 'en-US',
+      keyword: {
+        term: 'paint',
+        meaning: 'màu vẽ',
+        example: 'She likes red paint.',
+        cardType: 'vocab',
+      },
+    },
+  ];
+
+  it('chặn nhảy cóc lên Mức 3 (Đã nhớ kỹ) trong ngày đầu hoặc khi thẻ còn ở mức 0/1', () => {
+    const kw = sampleDeck[0].keyword;
+
+    // 1. Thẻ mới hoàn toàn (prev === undefined) bấm 'easy' -> bị giới hạn xuống Mức 2 (Tạm nhớ, +3 ngày)
+    const firstDayEasy = computeNextSrsState({
+      prev: undefined,
+      rating: 'easy',
+      todayStr: '2026-12-01',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: kw,
+      lessonTtsLang: 'en-US',
+    });
+    expect(firstDayEasy.level).toBe(2);
+    expect(firstDayEasy.lastRating).toBe('good');
+    expect(firstDayEasy.nextReviewDate).toBe('2026-12-04');
+
+    // 2. Cùng ngày hôm đó bấm 'easy' lần nữa -> vẫn chưa sang ngày mới nên vẫn giữ ở Mức 2
+    const sameDayEasy = computeNextSrsState({
+      prev: firstDayEasy,
+      rating: 'easy',
+      todayStr: '2026-12-01',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: kw,
+      lessonTtsLang: 'en-US',
+    });
+    expect(sameDayEasy.level).toBe(2);
+
+    // 3. Thẻ đang ở Mức 1 (Hay quên) sang ngày hôm sau bấm 'easy' -> chỉ được lên Mức 2, chưa được lên Mức 3
+    const forgotState = computeNextSrsState({
+      prev: firstDayEasy,
+      rating: 'forgot',
+      todayStr: '2026-12-02',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: kw,
+      lessonTtsLang: 'en-US',
+    });
+    expect(forgotState.level).toBe(1);
+
+    const recoveredFromForgot = computeNextSrsState({
+      prev: forgotState,
+      rating: 'easy',
+      todayStr: '2026-12-03',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: kw,
+      lessonTtsLang: 'en-US',
+    });
+    expect(recoveredFromForgot.level).toBe(2);
+
+    // 4. Khi thẻ đã ở Mức 2 từ một ngày trước đó (2026-12-03) sang ngày mới (2026-12-06) mới được lên Mức 3 (+14/+30 ngày)
+    const graduated = computeNextSrsState({
+      prev: recoveredFromForgot,
+      rating: 'easy',
+      todayStr: '2026-12-06',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: kw,
+      lessonTtsLang: 'en-US',
+    });
+    expect(graduated.level).toBe(3);
+    expect(graduated.lastRating).toBe('easy');
+  });
+
+  it('xác định đúng chế độ phiên học (learn cho thẻ mới, verify cho thẻ ôn lại)', () => {
+    expect(determineFlashcardSessionMode(sampleDeck, {})).toBe('learn');
+
+    const allStudied: Record<string, SrsCardProgress> = {};
+    for (const c of sampleDeck) {
+      const k = makeSrsCardKey(c.lessonId, c.keyword.term);
+      allStudied[k] = computeNextSrsState({
+        prev: undefined,
+        rating: 'good',
+        todayStr: '2026-12-01',
+        lessonId: c.lessonId,
+        subject: c.subject,
+        unitTitle: c.unitTitle,
+        keyword: c.keyword,
+        lessonTtsLang: 'en-US',
+      });
+    }
+    expect(determineFlashcardSessionMode(sampleDeck, allStudied)).toBe('verify');
+  });
+
+  it('sinh bảng Nối từ 2 cột (<= 4 cặp, loại thẻ quá dài) và Trắc nghiệm đảo chiều có mượn đáp án nhiễu', () => {
+    const identityShuffle = <T,>(arr: T[]) => [...arr];
+
+    const deckWithLongCard: StudyDeckCard[] = [
+      ...sampleDeck,
+      {
+        lessonId: 'les_art',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 2: Art Class',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'Can I borrow your blue marker and white eraser, please?',
+          meaning: 'Tôi có thể mượn bút dạ xanh và cục tẩy trắng của bạn không?',
+          example: '',
+          cardType: 'sentence',
+        },
+      },
+    ];
+
+    const plan = buildVerificationPlan({
+      cards: deckWithLongCard,
+      srsStates: {},
+      todayStr: '2026-12-01',
+      shuffleFn: identityShuffle,
+    });
+
+    // Bảng nối tối đa 4 cặp và tự loại bỏ câu quá dài
+    expect(plan.matchingBoards).toHaveLength(1);
+    expect(plan.matchingBoards[0].leftItems).toHaveLength(4);
+    expect(
+      plan.matchingBoards[0].leftItems.some((item) => item.term.length > 42)
+    ).toBe(false);
+    // Đảm bảo cột phải không trùng thứ tự 100% với cột trái kể cả khi shuffle trả nguyên trạng
+    expect(
+      plan.matchingBoards[0].rightItems.every(
+        (item, idx) => item.key === plan.matchingBoards[0].leftItems[idx].key
+      )
+    ).toBe(false);
+
+    // Trắc nghiệm có đủ 5 câu với 2 chiều đan xen và không lộ spokenText ở chiều Nghĩa -> Từ
+    expect(plan.quizItems).toHaveLength(5);
+    expect(plan.quizItems[0].direction).toBe('meaning_to_term');
+    expect(plan.quizItems[0].spokenText).toBeUndefined();
+    expect(plan.quizItems[1].direction).toBe('term_to_meaning');
+    expect(plan.quizItems[1].spokenText).toBe('marker');
+
+    // Bài ít thẻ (1 thẻ) tự mượn đáp án nhiễu từ distractorPool cùng giáo trình; nếu không có pool thì fallback an toàn
+    const singleCardPlanWithPool = buildVerificationPlan({
+      cards: [sampleDeck[0]],
+      srsStates: {},
+      distractorPool: sampleDeck.slice(1),
+      todayStr: '2026-12-01',
+      shuffleFn: identityShuffle,
+    });
+    expect(singleCardPlanWithPool.matchingBoards).toHaveLength(0);
+    expect(singleCardPlanWithPool.quizItems).toHaveLength(1);
+    expect(singleCardPlanWithPool.quizItems[0].options).toHaveLength(4);
+
+    const singleCardNoPool = buildVerificationPlan({
+      cards: [sampleDeck[0]],
+      srsStates: {},
+      distractorPool: [],
+      todayStr: '2026-12-01',
+      shuffleFn: identityShuffle,
+    });
+    expect(singleCardNoPool.matchingBoards).toHaveLength(0);
+    expect(singleCardNoPool.quizItems).toHaveLength(0);
+  });
+
+  it('tính đúng kết quả SRS khách quan sau kiểm chứng và tạo báo cáo hợp lệ cho Firestore', () => {
+    const prevLevel2 = computeNextSrsState({
+      prev: undefined,
+      rating: 'good',
+      todayStr: '2026-11-28',
+      lessonId: 'les_art',
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      keyword: sampleDeck[0].keyword,
+      lessonTtsLang: 'en-US',
+    });
+
+    const outcomePassedDay2 = computeVerifiedSrsOutcome({
+      card: sampleDeck[0],
+      prevSrs: prevLevel2,
+      todayStr: '2026-12-01',
+      passedQuiz: true,
+    });
+    expect(outcomePassedDay2.nextState.level).toBe(3);
+    expect(outcomePassedDay2.hadMistake).toBe(false);
+
+    const outcomeWrongMatch = computeVerifiedSrsOutcome({
+      card: sampleDeck[1],
+      prevSrs: prevLevel2,
+      todayStr: '2026-12-01',
+      hadMatchMistake: true,
+      passedQuiz: true,
+    });
+    expect(outcomeWrongMatch.nextState.level).toBe(1);
+    expect(outcomeWrongMatch.hadMistake).toBe(true);
+
+    const outcomeMatchOnly = computeVerifiedSrsOutcome({
+      card: sampleDeck[2],
+      prevSrs: prevLevel2,
+      todayStr: '2026-12-01',
+      passedMatchOnly: true,
+    });
+    // Chỉ nối 2 cột không được lên thẳng level 3
+    expect(outcomeMatchOnly.nextState.level).toBe(2);
+
+    const note = buildVerifiedSummaryNote([
+      outcomePassedDay2,
+      outcomeWrongMatch,
+      outcomeMatchOnly,
+    ]);
+    expect(note).toContain('thẻ Flashcard');
+    expect(note).toContain('2/3');
+    expect(note.length).toBeLessThanOrEqual(500);
+  });
+
+  it('prompt tạo Flashcard AI có quy tắc phân biệt meaning và gán đúng cardType', () => {
+    const prompt = buildFlashcardAiPrompt({
+      subject: 'Everybody Up 1',
+      unitTitle: 'Unit 2: Art Class',
+      lessonTitle: 'Lesson 1',
+      ttsLang: 'en-US',
+      rawNotes: 'eraser, marker',
+    });
+    expect(prompt).toContain('KHÔNG để 2 thẻ khác nhau có cùng chuỗi "meaning" giống hệt nhau');
+    expect(prompt).toContain('Gán chính xác "cardType"');
   });
 });
 
