@@ -63,6 +63,17 @@ import {
   determineFlashcardSessionMode,
   type StudyDeckCard,
 } from '@/lib/flashcardVerification';
+import {
+  getSfxEnabled,
+  playCardEncouragingSound,
+  playCardFlipSound,
+  playCardGoodSound,
+  playCardNavigateSound,
+  playCardSelectSound,
+  playQuizCorrectSound,
+  playSessionCompleteSound,
+  setSfxEnabled,
+} from '@/lib/soundEffects';
 import { Timestamp } from 'firebase/firestore';
 import type {
   Assignment,
@@ -1462,6 +1473,20 @@ describe('Flashcard Verification Flow & SRS Anti-Cheat Gate', () => {
     });
     expect(prompt).toContain('KHÔNG để 2 thẻ khác nhau có cùng chuỗi "meaning" giống hệt nhau');
     expect(prompt).toContain('Gán chính xác "cardType"');
+  });
+
+  it('module âm thanh Web Audio API chạy an toàn khi môi trường không có AudioContext', () => {
+    expect(typeof getSfxEnabled()).toBe('boolean');
+    expect(() => {
+      setSfxEnabled(true);
+      playCardSelectSound();
+      playCardFlipSound();
+      playCardNavigateSound();
+      playCardGoodSound();
+      playCardEncouragingSound();
+      playQuizCorrectSound();
+      playSessionCompleteSound();
+    }).not.toThrow();
   });
 });
 

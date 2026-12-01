@@ -34,24 +34,90 @@ const BRIGHT_COLORS = [
   '#f97316', // Orange
 ];
 
+type PopoverCanvasElement = Omit<
+  HTMLCanvasElement,
+  'showPopover' | 'hidePopover'
+> & {
+  showPopover?: () => void;
+  hidePopover?: () => void;
+};
+
 const activeParticles: ConfettiParticle[] = [];
 let animFrameId: number | null = null;
 let canvasEl: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
 
+function promoteCanvasToTopLayer(canvas: HTMLCanvasElement) {
+  if (typeof document === 'undefined') return;
+  const popCanvas = canvas as PopoverCanvasElement;
+
+  if (typeof popCanvas.showPopover === 'function') {
+    try {
+      if (!document.body.contains(canvas)) {
+        document.body.appendChild(canvas);
+      }
+      if (typeof canvas.matches === 'function' && canvas.matches(':popover-open')) {
+        popCanvas.hidePopover?.();
+      }
+      popCanvas.showPopover();
+      return;
+    } catch {
+      // Fallback gắn trực tiếp vào dialog[open] nếu Popover API không khả dụng
+    }
+  }
+
+  const openDialogs = document.querySelectorAll('dialog[open]');
+  const topDialog =
+    openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null;
+  const targetParent = topDialog || document.body;
+  if (canvas.parentElement !== targetParent) {
+    targetParent.appendChild(canvas);
+  }
+}
+
+function hideCanvasTopLayer(canvas: HTMLCanvasElement | null) {
+  if (!canvas) return;
+  const popCanvas = canvas as PopoverCanvasElement;
+  if (typeof popCanvas.hidePopover === 'function') {
+    try {
+      if (typeof canvas.matches === 'function' && canvas.matches(':popover-open')) {
+        popCanvas.hidePopover();
+      }
+    } catch {
+      // Bỏ qua nếu popover đã đóng
+    }
+  }
+}
+
 function getOrCreateCanvas(): {
   canvas: HTMLCanvasElement;
   context: CanvasRenderingContext2D;
 } | null {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null;
+  }
 
-  if (!canvasEl || !document.body.contains(canvasEl)) {
+  if (!canvasEl || !document.contains(canvasEl)) {
     canvasEl = document.createElement('canvas');
     canvasEl.id = 'studynest-confetti-canvas';
+    try {
+      canvasEl.setAttribute('popover', 'manual');
+    } catch {
+      // Bỏ qua nếu môi trường không hỗ trợ thuộc tính popover
+    }
     canvasEl.style.position = 'fixed';
     canvasEl.style.inset = '0';
     canvasEl.style.width = '100vw';
     canvasEl.style.height = '100vh';
+    canvasEl.style.margin = '0';
+    canvasEl.style.padding = '0';
+    canvasEl.style.border = 'none';
+    canvasEl.style.outline = 'none';
+    canvasEl.style.background = 'transparent';
+    canvasEl.style.boxShadow = 'none';
+    canvasEl.style.maxWidth = 'none';
+    canvasEl.style.maxHeight = 'none';
+    canvasEl.style.overflow = 'visible';
     canvasEl.style.pointerEvents = 'none';
     canvasEl.style.zIndex = '99999';
     document.body.appendChild(canvasEl);
@@ -82,6 +148,7 @@ function renderFrame() {
   if (!result || activeParticles.length === 0) {
     if (result) {
       result.context.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      hideCanvasTopLayer(result.canvas);
     }
     animFrameId = null;
     return;
@@ -138,7 +205,18 @@ function renderFrame() {
     animFrameId = requestAnimationFrame(renderFrame);
   } else {
     context.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    hideCanvasTopLayer(result.canvas);
     animFrameId = null;
+  }
+}
+
+function startBurstAnimation() {
+  const target = getOrCreateCanvas();
+  if (target) {
+    promoteCanvasToTopLayer(target.canvas);
+  }
+  if (!animFrameId) {
+    animFrameId = requestAnimationFrame(renderFrame);
   }
 }
 
@@ -187,9 +265,7 @@ export function triggerMiniConfetti(origin?: { x: number; y: number }) {
     });
   }
 
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(renderFrame);
-  }
+  startBurstAnimation();
 }
 
 /**
@@ -253,9 +329,7 @@ export function triggerGrandConfetti() {
     });
   }
 
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(renderFrame);
-  }
+  startBurstAnimation();
 }
 
 /**
@@ -319,9 +393,7 @@ export function triggerGoodFeedbackBurst(origin?: { x: number; y: number }) {
     });
   }
 
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(renderFrame);
-  }
+  startBurstAnimation();
 }
 
 /**
@@ -392,9 +464,7 @@ export function triggerEncouragingFeedbackBurst(origin?: { x: number; y: number 
     });
   }
 
-  if (!animFrameId) {
-    animFrameId = requestAnimationFrame(renderFrame);
-  }
+  startBurstAnimation();
 }
 
 

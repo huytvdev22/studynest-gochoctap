@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Link2,
   Lock,
+  Music,
   PartyPopper,
   RotateCw,
   ShieldCheck,
@@ -17,7 +18,23 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/ModalPortal';
-import { triggerGrandConfetti } from '@/lib/confetti';
+import {
+  triggerEncouragingFeedbackBurst,
+  triggerGoodFeedbackBurst,
+  triggerGrandConfetti,
+  triggerMiniConfetti,
+} from '@/lib/confetti';
+import {
+  getSfxEnabled,
+  playCardEncouragingSound,
+  playCardFlipSound,
+  playCardGoodSound,
+  playCardNavigateSound,
+  playCardSelectSound,
+  playQuizCorrectSound,
+  playSessionCompleteSound,
+  setSfxEnabled,
+} from '@/lib/soundEffects';
 import type {
   Lesson,
   LessonKeyword,
@@ -247,6 +264,9 @@ export function FlashcardStudyModal({
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [flipped, setFlipped] = useState<boolean>(false);
   const [autoSpeechEnabled, setAutoSpeechEnabled] = useState<boolean>(true);
+  const [sfxEnabled, setSfxEnabledState] = useState<boolean>(() =>
+    getSfxEnabled()
+  );
   const [flashcardChoices, setFlashcardChoices] = useState<
     Record<string, 'forgot' | 'understood'>
   >({});
@@ -289,6 +309,7 @@ export function FlashcardStudyModal({
   useEffect(() => {
     if (phase === 'finished') {
       triggerGrandConfetti();
+      playSessionCompleteSound();
     }
   }, [phase]);
 
@@ -372,13 +393,26 @@ export function FlashcardStudyModal({
     return () => clearTimeout(timer);
   }, [phase, isReferencePreview, quizIndex, autoSpeechEnabled, currentQuizItem]);
 
-  // Tính kết quả khách quan của toàn bộ phiên
+  // Tính kết quả khách quan chỉ cho các thẻ đã thực sự học/kiểm chứng trong phiên (an toàn cho bộ thẻ lớn)
   const sessionOutcomes = useMemo(() => {
     const quizKeySet = new Set(verificationPlan.quizCardKeys);
     const matchedSet = new Set(completedMatchKeys);
     const mistakenSet = new Set(matchMistakenKeys);
+    const interactedKeys = new Set<string>([
+      ...Object.keys(flashcardChoices),
+      ...completedMatchKeys,
+      ...matchMistakenKeys,
+      ...Object.keys(quizResultsByKey),
+    ]);
 
-    return cards.map((card) => {
+    const targetCards =
+      interactedKeys.size > 0
+        ? cards.filter((c) =>
+            interactedKeys.has(makeSrsCardKey(c.lessonId, c.keyword.term))
+          )
+        : cards;
+
+    return targetCards.map((card) => {
       const k = makeSrsCardKey(card.lessonId, card.keyword.term);
       const prevSrs = srsStates[k];
       const hasQuiz = quizKeySet.has(k);
@@ -440,8 +474,32 @@ export function FlashcardStudyModal({
     }
   };
 
-  const handleFlashcardChoice = (choice: 'forgot' | 'understood') => {
+  const handleFlipCard = () => {
+    playCardFlipSound();
+    if (isReferencePreview) {
+      setRefFlipped((f) => !f);
+    } else {
+      setFlipped((f) => !f);
+    }
+  };
+
+  const handleFlashcardChoice = (
+    choice: 'forgot' | 'understood',
+    event?: React.MouseEvent
+  ) => {
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
+
+    const origin = event
+      ? { x: event.clientX, y: event.clientY }
+      : undefined;
+
+    if (choice === 'forgot') {
+      playCardEncouragingSound();
+      triggerEncouragingFeedbackBurst(origin);
+    } else {
+      playCardGoodSound();
+      triggerGoodFeedbackBurst(origin);
+    }
 
     const updatedChoices = {
       ...flashcardChoices,
@@ -470,10 +528,13 @@ export function FlashcardStudyModal({
       } else {
         startVerificationFromFlashcard(updatedChoices);
       }
-    }, 450);
+    }, 520);
   };
 
-  const handleSelectMatchRight = (rightKey: string) => {
+  const handleSelectMatchRight = (
+    rightKey: string,
+    event?: React.MouseEvent
+  ) => {
     if (!currentBoard || matchedKeysOnBoard.includes(rightKey)) return;
     if (!selectedLeftKey) {
       setMatchBanner({
@@ -483,9 +544,24 @@ export function FlashcardStudyModal({
       return;
     }
 
+    const origin = event
+      ? { x: event.clientX, y: event.clientY }
+      : undefined;
+
     if (selectedLeftKey === rightKey) {
       const matchedItem = currentBoard.leftItems.find((i) => i.key === rightKey);
       const nextBoardMatched = [...matchedKeysOnBoard, rightKey];
+      const completedCurrentBoard =
+        nextBoardMatched.length === currentBoard.leftItems.length;
+
+      if (completedCurrentBoard) {
+        playQuizCorrectSound();
+        triggerMiniConfetti(origin);
+      } else {
+        playCardGoodSound();
+        triggerGoodFeedbackBurst(origin);
+      }
+
       setMatchedKeysOnBoard(nextBoardMatched);
       setCompletedMatchKeys((prev) =>
         prev.includes(rightKey) ? prev : [...prev, rightKey]
@@ -499,6 +575,7 @@ export function FlashcardStudyModal({
           : 'Ghép cặp chính xác!',
       });
     } else {
+      playCardEncouragingSound();
       const leftItem = currentBoard.leftItems.find(
         (i) => i.key === selectedLeftKey
       );
@@ -522,6 +599,7 @@ export function FlashcardStudyModal({
   };
 
   const handleNextMatchingStep = () => {
+    playCardNavigateSound();
     setSelectedLeftKey(null);
     setMatchErrorPair(null);
     setMatchBanner(null);
@@ -536,11 +614,26 @@ export function FlashcardStudyModal({
     }
   };
 
-  const handleAnswerVerificationQuiz = (optIndex: number) => {
+  const handleAnswerVerificationQuiz = (
+    optIndex: number,
+    event?: React.MouseEvent
+  ) => {
     if (!currentQuizItem || quizAnswers[currentQuizItem.id] !== undefined) {
       return;
     }
     const isCorrect = optIndex === currentQuizItem.correctIndex;
+    const origin = event
+      ? { x: event.clientX, y: event.clientY }
+      : undefined;
+
+    if (isCorrect) {
+      playQuizCorrectSound();
+      triggerMiniConfetti(origin);
+    } else {
+      playCardEncouragingSound();
+      triggerEncouragingFeedbackBurst(origin);
+    }
+
     setQuizAnswers((prev) => ({
       ...prev,
       [currentQuizItem.id]: optIndex,
@@ -552,6 +645,7 @@ export function FlashcardStudyModal({
   };
 
   const handleNextQuizQuestion = () => {
+    playCardNavigateSound();
     if (quizIndex + 1 < verificationPlan.quizItems.length) {
       setQuizIndex((idx) => idx + 1);
     } else {
@@ -716,6 +810,38 @@ export function FlashcardStudyModal({
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => {
+                const next = !sfxEnabled;
+                setSfxEnabledState(next);
+                setSfxEnabled(next);
+                if (next) playCardSelectSound();
+              }}
+              title={
+                sfxEnabled
+                  ? 'Tắt âm thanh hiệu ứng tương tác'
+                  : 'Bật âm thanh hiệu ứng tương tác'
+              }
+              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                sfxEnabled
+                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              {sfxEnabled ? (
+                <>
+                  <Music className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="hidden sm:inline">Âm thanh: Bật</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Âm thanh: Tắt</span>
+                </>
+              )}
+            </button>
+
             {activeTtsLang && (
               <button
                 type="button"
@@ -789,12 +915,16 @@ export function FlashcardStudyModal({
             </div>
             <div>
               <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
-                Hoàn thành kiểm chứng ({cards.length} thẻ)
+                Hoàn thành kiểm chứng ({sessionOutcomes.length} thẻ
+                {sessionOutcomes.length < cards.length
+                  ? ` trong bộ ${cards.length} thẻ`
+                  : ''}
+                )
               </h3>
               <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 Đúng ngay lần đầu:{' '}
                 <strong className="text-slate-900 dark:text-white">
-                  {firstTryCorrectCount}/{cards.length} thẻ
+                  {firstTryCorrectCount}/{sessionOutcomes.length} thẻ
                 </strong>
                 . Hệ thống đã cập nhật lịch ôn theo kết quả thực tế của em.
               </p>
@@ -949,6 +1079,7 @@ export function FlashcardStudyModal({
                         type="button"
                         disabled={isMatched}
                         onClick={() => {
+                          playCardSelectSound();
                           setSelectedLeftKey((prev) =>
                             prev === item.key ? null : item.key
                           );
@@ -1003,7 +1134,7 @@ export function FlashcardStudyModal({
                       key={item.key}
                       type="button"
                       disabled={isMatched}
-                      onClick={() => handleSelectMatchRight(item.key)}
+                      onClick={(e) => handleSelectMatchRight(item.key, e)}
                       className={`w-full min-h-[52px] rounded-2xl border px-3 py-2.5 text-left flex items-center justify-between gap-2 transition disabled:cursor-default ${
                         isMatched
                           ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 opacity-85'
@@ -1148,7 +1279,9 @@ export function FlashcardStudyModal({
                           <button
                             type="button"
                             disabled={isAnswered}
-                            onClick={() => handleAnswerVerificationQuiz(optIdx)}
+                            onClick={(e) =>
+                              handleAnswerVerificationQuiz(optIdx, e)
+                            }
                             className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 text-left rounded-l-2xl disabled:cursor-default"
                           >
                             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
@@ -1321,18 +1454,13 @@ export function FlashcardStudyModal({
             >
               <div className="perspective-1000 w-full min-h-[270px] select-none">
                 <div
-                  onClick={() =>
-                    isReferencePreview
-                      ? setRefFlipped((f) => !f)
-                      : setFlipped((f) => !f)
-                  }
+                  onClick={handleFlipCard}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      if (isReferencePreview) setRefFlipped((f) => !f);
-                      else setFlipped((f) => !f);
+                      handleFlipCard();
                     }
                   }}
                   aria-label={
@@ -1375,7 +1503,39 @@ export function FlashcardStudyModal({
                         </div>
                       )}
 
-                      {activeTtsLang && (
+                      <button
+              type="button"
+              onClick={() => {
+                const next = !sfxEnabled;
+                setSfxEnabledState(next);
+                setSfxEnabled(next);
+                if (next) playCardSelectSound();
+              }}
+              title={
+                sfxEnabled
+                  ? 'Tắt âm thanh hiệu ứng tương tác'
+                  : 'Bật âm thanh hiệu ứng tương tác'
+              }
+              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                sfxEnabled
+                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              {sfxEnabled ? (
+                <>
+                  <Music className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="hidden sm:inline">Âm thanh: Bật</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Âm thanh: Tắt</span>
+                </>
+              )}
+            </button>
+
+            {activeTtsLang && (
                         <div
                           className="flex flex-wrap items-center justify-center gap-2 pt-2"
                           onClick={(e) => e.stopPropagation()}
@@ -1517,7 +1677,7 @@ export function FlashcardStudyModal({
                   <div>
                     <button
                       type="button"
-                      onClick={() => setFlipped(true)}
+                      onClick={handleFlipCard}
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-6 py-2.5 text-sm font-extrabold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition"
                     >
                       <RotateCw className="h-4 w-4" />
@@ -1547,7 +1707,7 @@ export function FlashcardStudyModal({
                     <button
                       type="button"
                       disabled={Boolean(fcFeedback)}
-                      onClick={() => handleFlashcardChoice('forgot')}
+                      onClick={(e) => handleFlashcardChoice('forgot', e)}
                       className="flex flex-col items-center rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-rose-900 transition hover:bg-rose-100 active:scale-95 disabled:opacity-60 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
                     >
                       <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
@@ -1562,7 +1722,7 @@ export function FlashcardStudyModal({
                     <button
                       type="button"
                       disabled={Boolean(fcFeedback)}
-                      onClick={() => handleFlashcardChoice('understood')}
+                      onClick={(e) => handleFlashcardChoice('understood', e)}
                       className="flex flex-col items-center rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-950 transition hover:bg-emerald-100 active:scale-95 disabled:opacity-60 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
                     >
                       <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
@@ -1584,6 +1744,7 @@ export function FlashcardStudyModal({
                 type="button"
                 disabled={activeFlashcardIdx === 0}
                 onClick={() => {
+                  playCardNavigateSound();
                   setSlideDirection('prev');
                   if (isReferencePreview) {
                     setRefFlipped(false);
@@ -1600,11 +1761,7 @@ export function FlashcardStudyModal({
 
               <button
                 type="button"
-                onClick={() =>
-                  isReferencePreview
-                    ? setRefFlipped((f) => !f)
-                    : setFlipped((f) => !f)
-                }
+                onClick={handleFlipCard}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200 active:scale-95 transition dark:bg-slate-800 dark:text-slate-200"
               >
                 <RotateCw className="h-3.5 w-3.5 text-slate-500" />
@@ -1618,6 +1775,7 @@ export function FlashcardStudyModal({
                   type="button"
                   disabled={refIndex >= cards.length - 1}
                   onClick={() => {
+                    playCardNavigateSound();
                     setSlideDirection('next');
                     setRefFlipped(false);
                     setRefIndex((i) => Math.min(cards.length - 1, i + 1));
@@ -1629,7 +1787,10 @@ export function FlashcardStudyModal({
               ) : (
                 <button
                   type="button"
-                  onClick={() => startVerificationFromFlashcard(flashcardChoices)}
+                  onClick={() => {
+                    playCardNavigateSound();
+                    startVerificationFromFlashcard(flashcardChoices);
+                  }}
                   className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-brand-700 hover:bg-brand-50 active:scale-95 transition dark:text-brand-300 dark:hover:bg-brand-950/40"
                 >
                   Kiểm chứng ngay <ChevronRight className="h-4 w-4" />
