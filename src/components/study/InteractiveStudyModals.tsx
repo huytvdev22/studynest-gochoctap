@@ -791,25 +791,6 @@ export function FlashcardStudyModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {resolvedMode === 'verify' && phase !== 'finished' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsReferencePreview((prev) => !prev);
-                  setRefIndex(0);
-                  setRefFlipped(false);
-                }}
-                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
-                  isReferencePreview
-                    ? 'bg-brand-600 text-white'
-                    : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                }`}
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>{isReferencePreview ? 'Quay lại kiểm chứng' : 'Xem lại thẻ'}</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => {
@@ -878,8 +859,59 @@ export function FlashcardStudyModal({
           </div>
         </div>
 
-        {/* Stepper chặng học */}
-        {!isReferencePreview && stepperItems.length > 1 && (
+        {/* Thanh chuyển 2 chế độ to rõ (Lật thẻ Flashcard <-> Kiểm chứng trí nhớ) */}
+        {phase !== 'finished' && (hasMatching || hasQuiz || resolvedMode === 'verify') && (
+          <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 dark:bg-slate-800/80">
+            <button
+              type="button"
+              onClick={() => {
+                playCardSelectSound();
+                if (phase !== 'flashcard') {
+                  setIsReferencePreview(true);
+                }
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                isReferencePreview || phase === 'flashcard'
+                  ? 'bg-white text-brand-700 shadow-xs dark:bg-slate-900 dark:text-brand-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {resolvedMode === 'learn' && phase === 'flashcard'
+                  ? `Lật thẻ làm quen (${cards.length})`
+                  : `Lật thẻ xem lại (${cards.length})`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isReferencePreview) {
+                  playCardSelectSound();
+                  setIsReferencePreview(false);
+                } else if (phase === 'flashcard') {
+                  playCardNavigateSound();
+                  startVerificationFromFlashcard(flashcardChoices);
+                }
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                !isReferencePreview && (phase === 'matching' || phase === 'quiz')
+                  ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-900 dark:text-emerald-300'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">
+                Kiểm chứng (Nối từ &amp; Trắc nghiệm)
+              </span>
+              <span className="sm:hidden">Kiểm chứng</span>
+            </button>
+          </div>
+        )}
+
+        {/* Stepper chặng kiểm chứng */}
+        {!isReferencePreview && phase !== 'flashcard' && stepperItems.length > 1 && (
           <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 text-[11px] font-bold">
             {stepperItems.map((stepItem, idx) => {
               const isCurrent = idx === activeStepIdx;
@@ -1415,10 +1447,21 @@ export function FlashcardStudyModal({
           /* GIAI ĐOẠN 1 (LÀM QUEN) HOẶC CHẾ ĐỘ XEM LẠI THẺ THAM KHẢO */
           <div className="mt-4 space-y-4">
             {isReferencePreview && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900 flex items-center justify-between gap-2 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
                 <span>
-                  Đang xem lại thẻ tham khảo (không tính điểm Đã nhớ). Bấm &ldquo;Quay lại kiểm chứng&rdquo; để tiếp tục.
+                  Chế độ xem lại thẻ tự do (không tự cộng điểm Đã nhớ).
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playCardSelectSound();
+                    setIsReferencePreview(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-brand-700 active:scale-95 transition"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>Vào kiểm chứng</span>
+                </button>
               </div>
             )}
 
@@ -1503,39 +1546,7 @@ export function FlashcardStudyModal({
                         </div>
                       )}
 
-                      <button
-              type="button"
-              onClick={() => {
-                const next = !sfxEnabled;
-                setSfxEnabledState(next);
-                setSfxEnabled(next);
-                if (next) playCardSelectSound();
-              }}
-              title={
-                sfxEnabled
-                  ? 'Tắt âm thanh hiệu ứng tương tác'
-                  : 'Bật âm thanh hiệu ứng tương tác'
-              }
-              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
-                sfxEnabled
-                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
-              }`}
-            >
-              {sfxEnabled ? (
-                <>
-                  <Music className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span className="hidden sm:inline">Âm thanh: Bật</span>
-                </>
-              ) : (
-                <>
-                  <VolumeX className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Âm thanh: Tắt</span>
-                </>
-              )}
-            </button>
-
-            {activeTtsLang && (
+                      {activeTtsLang && (
                         <div
                           className="flex flex-wrap items-center justify-center gap-2 pt-2"
                           onClick={(e) => e.stopPropagation()}
