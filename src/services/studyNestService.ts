@@ -1395,8 +1395,8 @@ export async function submitStudentCompletion(params: {
     studentUid: params.studentUid,
     studentName: params.studentName,
     type: params.type,
-    assignmentId: params.assignmentId,
-    sessionId: params.sessionId,
+    assignmentId: params.assignmentId ?? null,
+    sessionId: params.sessionId ?? null,
     title: params.title,
     date: params.date,
     studentStatus: 'submitted',
@@ -1445,6 +1445,9 @@ export async function submitStudentCompletion(params: {
   const existingSnap = await getDoc(ref);
   if (existingSnap.exists()) {
     const existing = existingSnap.data() as LearningRecord;
+    if (existing.instructorStatus === 'confirmed') {
+      return existing;
+    }
     const mergedSrsStates =
       params.srsStates || existing.srsStates
         ? { ...(existing.srsStates || {}), ...(params.srsStates || {}) }

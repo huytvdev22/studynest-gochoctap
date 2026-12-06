@@ -146,50 +146,57 @@ export function SessionsAndTasksPage() {
       )
     : null;
 
-  const loadAll = useCallback(async () => {
-    if (!studyClass || !user || !role) return;
-    setLoading(true);
-    try {
-      const [asg, rec, les, mems, scheds, exs] = await Promise.all([
-        listAssignments(studyClass.id, user.uid, role),
-        listLearningRecords(studyClass.id, user.uid, role, 120),
-        listLessons(studyClass.id, role),
-        listClassMembers(studyClass.id),
-        listSchedules(studyClass.id),
-        listScheduleExceptions(studyClass.id),
-      ]);
-
-      const activeStudents = mems.filter((m) => m.role === 'student');
-      setAssignments(asg);
-      setRecords(rec);
-      setLessons(les);
-      setStudents(activeStudents);
-      setSchedules(scheds);
-      setExceptions(exs);
-
-      const targetSrsUid =
-        role === 'student'
-          ? user.uid
-          : selectedStudentUid &&
-            activeStudents.some((s) => s.uid === selectedStudentUid)
-          ? selectedStudentUid
-          : activeStudents[0]?.uid || null;
-
-      if (role !== 'student' && targetSrsUid !== selectedStudentUid) {
-        setSelectedStudentUid(targetSrsUid);
+  const loadAll = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!studyClass || !user || !role) return;
+      if (!options?.silent) {
+        setLoading(true);
       }
+      try {
+        const [asg, rec, les, mems, scheds, exs] = await Promise.all([
+          listAssignments(studyClass.id, user.uid, role),
+          listLearningRecords(studyClass.id, user.uid, role, 120),
+          listLessons(studyClass.id, role),
+          listClassMembers(studyClass.id),
+          listSchedules(studyClass.id),
+          listScheduleExceptions(studyClass.id),
+        ]);
 
-      if (targetSrsUid) {
-        const srsMap = await getStudentSrsStates(studyClass.id, targetSrsUid);
-        setSrsByStudent((prev) => ({
-          ...prev,
-          [targetSrsUid]: srsMap,
-        }));
+        const activeStudents = mems.filter((m) => m.role === 'student');
+        setAssignments(asg);
+        setRecords(rec);
+        setLessons(les);
+        setStudents(activeStudents);
+        setSchedules(scheds);
+        setExceptions(exs);
+
+        const targetSrsUid =
+          role === 'student'
+            ? user.uid
+            : selectedStudentUid &&
+              activeStudents.some((s) => s.uid === selectedStudentUid)
+            ? selectedStudentUid
+            : activeStudents[0]?.uid || null;
+
+        if (role !== 'student' && targetSrsUid !== selectedStudentUid) {
+          setSelectedStudentUid(targetSrsUid);
+        }
+
+        if (targetSrsUid) {
+          const srsMap = await getStudentSrsStates(studyClass.id, targetSrsUid);
+          setSrsByStudent((prev) => ({
+            ...prev,
+            [targetSrsUid]: srsMap,
+          }));
+        }
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [studyClass, user, role, selectedStudentUid]);
+    },
+    [studyClass, user, role, selectedStudentUid]
+  );
 
   useEffect(() => {
     void loadAll();
@@ -956,7 +963,7 @@ export function SessionsAndTasksPage() {
                 srsStates: updatedSrsPatch,
               });
             }
-            await loadAll();
+            await loadAll({ silent: true });
           }}
         />
       )}
@@ -1009,7 +1016,7 @@ export function SessionsAndTasksPage() {
                       ? dailyStats.reviewedSrsPatch
                       : updatedSrsPatch,
                 });
-                await loadAll();
+                await loadAll({ silent: true });
               }
             }
           }}
@@ -1058,14 +1065,21 @@ export function SessionsAndTasksPage() {
                 : students.find((s) => s.uid === targetUid)?.displayName ||
                   user.displayName;
               if (Object.keys(updatedSrsPatch).length > 0) {
-                const merged = await saveStudentSrsStates({
-                  classId: studyClass.id,
-                  studentUid: targetUid,
-                  studentName: targetName,
-                  todayDateStr: today,
-                  srsStates: updatedSrsPatch,
-                });
-                setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
+                try {
+                  const merged = await saveStudentSrsStates({
+                    classId: studyClass.id,
+                    studentUid: targetUid,
+                    studentName: targetName,
+                    todayDateStr: today,
+                    srsStates: updatedSrsPatch,
+                  });
+                  setSrsByStudent((prev) => ({ ...prev, [targetUid]: merged }));
+                } catch (srsErr) {
+                  console.warn(
+                    'Không thể lưu trạng thái SRS khi nộp trắc nghiệm:',
+                    srsErr
+                  );
+                }
               }
               if (isStudent && !isQuizConfirmed) {
                 await submitStudentCompletion({
@@ -1074,7 +1088,7 @@ export function SessionsAndTasksPage() {
                   studentName: user.displayName,
                   type: 'assignment',
                   assignmentId: currentTask.id,
-                  sessionId: currentTask.sessionId,
+                  sessionId: currentTask.sessionId ?? null,
                   title: currentTask.title,
                   date: today,
                   studentNote,
@@ -1084,7 +1098,7 @@ export function SessionsAndTasksPage() {
                   srsStates: updatedSrsPatch,
                 });
               }
-              await loadAll();
+              await loadAll({ silent: true });
             }}
           />
         );

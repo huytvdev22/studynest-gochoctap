@@ -124,35 +124,42 @@ export function ClassDashboardPage() {
   const [reviewStars, setReviewStars] = useState<Record<string, number>>({});
   const [viewingRecord, setViewingRecord] = useState<LearningRecord | null>(null);
 
-  const loadDashboardData = useCallback(async () => {
-    if (!studyClass || !user || !role) return;
-    setLoading(true);
-    try {
-      const [asg, rec, les, sch, exc, srs, mems] = await Promise.all([
-        listAssignments(studyClass.id, user.uid, role),
-        listLearningRecords(studyClass.id, user.uid, role, 80),
-        listLessons(studyClass.id, role),
-        listSchedules(studyClass.id),
-        listScheduleExceptions(studyClass.id),
-        getStudentSrsStates(studyClass.id, user.uid),
-        listClassMembers(studyClass.id),
-      ]);
-      setAssignments(asg);
-      setRecords(rec);
-      setLessons(les);
-      setSchedules(sch);
-      setExceptions(exc);
-      setSrsStates(srs);
-      setStudents(mems.filter((m) => m.role === 'student'));
-
-      if (isOwner) {
-        const reqs = await listJoinRequests(studyClass.id);
-        setPendingRequests(reqs.filter((r) => r.status === 'pending'));
+  const loadDashboardData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!studyClass || !user || !role) return;
+      if (!options?.silent) {
+        setLoading(true);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [studyClass, user, role, isOwner]);
+      try {
+        const [asg, rec, les, sch, exc, srs, mems] = await Promise.all([
+          listAssignments(studyClass.id, user.uid, role),
+          listLearningRecords(studyClass.id, user.uid, role, 80),
+          listLessons(studyClass.id, role),
+          listSchedules(studyClass.id),
+          listScheduleExceptions(studyClass.id),
+          getStudentSrsStates(studyClass.id, user.uid),
+          listClassMembers(studyClass.id),
+        ]);
+        setAssignments(asg);
+        setRecords(rec);
+        setLessons(les);
+        setSchedules(sch);
+        setExceptions(exc);
+        setSrsStates(srs);
+        setStudents(mems.filter((m) => m.role === 'student'));
+
+        if (isOwner) {
+          const reqs = await listJoinRequests(studyClass.id);
+          setPendingRequests(reqs.filter((r) => r.status === 'pending'));
+        }
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [studyClass, user, role, isOwner]
+  );
 
   useEffect(() => {
     void loadDashboardData();
@@ -1334,7 +1341,7 @@ export function ClassDashboardPage() {
                 studentNote: summaryNote,
                 srsStates: updatedSrsPatch,
               });
-              await loadDashboardData();
+              await loadDashboardData({ silent: true });
             }}
           />
         )}
@@ -1382,7 +1389,7 @@ export function ClassDashboardPage() {
                   srsStates: effectivePatch,
                 });
               }
-              await loadDashboardData();
+              await loadDashboardData({ silent: true });
             }}
           />
         )}
@@ -1418,13 +1425,20 @@ export function ClassDashboardPage() {
               }) => {
                 const currentTask = activeQuizTask;
                 if (Object.keys(updatedSrsPatch).length > 0) {
-                  await saveStudentSrsStates({
-                    classId: studyClass.id,
-                    studentUid: user.uid,
-                    studentName: user.displayName,
-                    todayDateStr: today,
-                    srsStates: updatedSrsPatch,
-                  });
+                  try {
+                    await saveStudentSrsStates({
+                      classId: studyClass.id,
+                      studentUid: user.uid,
+                      studentName: user.displayName,
+                      todayDateStr: today,
+                      srsStates: updatedSrsPatch,
+                    });
+                  } catch (srsErr) {
+                    console.warn(
+                      'Không thể lưu trạng thái SRS khi nộp trắc nghiệm:',
+                      srsErr
+                    );
+                  }
                 }
                 if (!isQuizConfirmed) {
                   await submitStudentCompletion({
@@ -1433,7 +1447,7 @@ export function ClassDashboardPage() {
                     studentName: user.displayName,
                     type: 'assignment',
                     assignmentId: currentTask.id,
-                    sessionId: currentTask.sessionId,
+                    sessionId: currentTask.sessionId ?? null,
                     title: currentTask.title,
                     date: today,
                     studentNote,
@@ -1443,7 +1457,7 @@ export function ClassDashboardPage() {
                     srsStates: updatedSrsPatch,
                   });
                 }
-                await loadDashboardData();
+                await loadDashboardData({ silent: true });
               }}
             />
           );

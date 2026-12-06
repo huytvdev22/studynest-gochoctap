@@ -198,37 +198,44 @@ export function LessonsPage() {
   const [quizError, setQuizError] = useState<string | null>(null);
   const [savingQuiz, setSavingQuiz] = useState<boolean>(false);
 
-  const loadData = useCallback(async () => {
-    if (!studyClass || !user || !role) return;
-    setLoading(true);
-    try {
-      const [les, mems, asgs, recs, curMetas] = await Promise.all([
-        listLessons(studyClass.id, role),
-        listClassMembers(studyClass.id),
-        listAssignments(studyClass.id, user.uid, role),
-        listLearningRecords(studyClass.id, user.uid, role, 100),
-        listCurriculumMetadata(studyClass.id),
-      ]);
-      setLessons(les);
-      setAssignments(asgs);
-      setRecords(recs);
-      setCurriculumMetaList(curMetas);
-      const studentList = mems.filter((m) => m.role === 'student');
-      setStudents(studentList);
-
-      const targetUid = isStudent
-        ? user.uid
-        : selectedSrsStudentUid || studentList[0]?.uid || user.uid;
-      if (!selectedSrsStudentUid && targetUid) {
-        setSelectedSrsStudentUid(targetUid);
+  const loadData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!studyClass || !user || !role) return;
+      if (!options?.silent) {
+        setLoading(true);
       }
+      try {
+        const [les, mems, asgs, recs, curMetas] = await Promise.all([
+          listLessons(studyClass.id, role),
+          listClassMembers(studyClass.id),
+          listAssignments(studyClass.id, user.uid, role),
+          listLearningRecords(studyClass.id, user.uid, role, 100),
+          listCurriculumMetadata(studyClass.id),
+        ]);
+        setLessons(les);
+        setAssignments(asgs);
+        setRecords(recs);
+        setCurriculumMetaList(curMetas);
+        const studentList = mems.filter((m) => m.role === 'student');
+        setStudents(studentList);
 
-      const srs = await getStudentSrsStates(studyClass.id, targetUid);
-      setSrsStates(srs);
-    } finally {
-      setLoading(false);
-    }
-  }, [studyClass, user, role, isStudent, selectedSrsStudentUid]);
+        const targetUid = isStudent
+          ? user.uid
+          : selectedSrsStudentUid || studentList[0]?.uid || user.uid;
+        if (!selectedSrsStudentUid && targetUid) {
+          setSelectedSrsStudentUid(targetUid);
+        }
+
+        const srs = await getStudentSrsStates(studyClass.id, targetUid);
+        setSrsStates(srs);
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [studyClass, user, role, isStudent, selectedSrsStudentUid]
+  );
 
   useEffect(() => {
     void loadData();
@@ -2821,13 +2828,20 @@ export function LessonsPage() {
             }) => {
               const currentTask = activeQuizTask;
               if (Object.keys(updatedSrsPatch).length > 0) {
-                await saveStudentSrsStates({
-                  classId: studyClass.id,
-                  studentUid: user.uid,
-                  studentName: user.displayName,
-                  todayDateStr: todayStr,
-                  srsStates: updatedSrsPatch,
-                });
+                try {
+                  await saveStudentSrsStates({
+                    classId: studyClass.id,
+                    studentUid: user.uid,
+                    studentName: user.displayName,
+                    todayDateStr: todayStr,
+                    srsStates: updatedSrsPatch,
+                  });
+                } catch (srsErr) {
+                  console.warn(
+                    'Không thể lưu trạng thái SRS khi nộp trắc nghiệm:',
+                    srsErr
+                  );
+                }
               }
               if (isStudent && !isQuizConfirmed) {
                 await submitStudentCompletion({
@@ -2836,7 +2850,7 @@ export function LessonsPage() {
                   studentName: user.displayName,
                   type: 'assignment',
                   assignmentId: currentTask.id,
-                  sessionId: currentTask.sessionId,
+                  sessionId: currentTask.sessionId ?? null,
                   title: currentTask.title,
                   date: todayStr,
                   studentNote,
@@ -2846,7 +2860,7 @@ export function LessonsPage() {
                   srsStates: updatedSrsPatch,
                 });
               }
-              await loadData();
+              await loadData({ silent: true });
             }}
           />
         );

@@ -2452,15 +2452,18 @@ export function QuizTakeModal({
   const questionCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Đồng hồ tổng cả bài (nhân theo số câu & thích ứng theo độ thuộc từ liên quan)
-  const totalQuizSeconds = useMemo(
-    () =>
-      getQuizTakeTotalSeconds({
-        questions,
-        lessons,
-        srsStates,
-        todayStr,
-      }),
-    [questions, lessons, srsStates, todayStr]
+  const questionsKey = useMemo(
+    () => questions.map((q) => q.id).join('|'),
+    [questions]
+  );
+
+  const [totalQuizSeconds, setTotalQuizSeconds] = useState<number>(() =>
+    getQuizTakeTotalSeconds({
+      questions,
+      lessons,
+      srsStates,
+      todayStr,
+    })
   );
 
   const [timerEnabled, setTimerEnabled] = useState<boolean>(true);
@@ -2470,13 +2473,25 @@ export function QuizTakeModal({
   const [idleSeconds, setIdleSeconds] = useState<number>(0);
   const handledQuizTimeoutRef = useRef<boolean>(false);
   const onQuizTimeoutRef = useRef<() => void>(() => {});
+  const prevQuestionsKeyRef = useRef<string>(questionsKey);
 
   useEffect(() => {
-    setSecondsLeft(totalQuizSeconds);
+    if (prevQuestionsKeyRef.current === questionsKey) {
+      return;
+    }
+    prevQuestionsKeyRef.current = questionsKey;
+    const nextTotal = getQuizTakeTotalSeconds({
+      questions,
+      lessons,
+      srsStates,
+      todayStr,
+    });
+    setTotalQuizSeconds(nextTotal);
+    setSecondsLeft(nextTotal);
     setIsTimedOut(false);
     setIdleSeconds(0);
     handledQuizTimeoutRef.current = false;
-  }, [totalQuizSeconds]);
+  }, [questionsKey, questions, lessons, srsStates, todayStr]);
 
   const effectiveTtsLang = inferDefaultTtsLang(subject, ttsLang);
 
@@ -2526,13 +2541,20 @@ export function QuizTakeModal({
   ]);
 
   const handleRetake = () => {
+    const freshTotal = getQuizTakeTotalSeconds({
+      questions,
+      lessons,
+      srsStates,
+      todayStr,
+    });
     setSelectedAnswers({});
     setIsEvaluated(false);
     setSubmitError(null);
     setIsTimedOut(false);
     setTimerPaused(false);
     setIdleSeconds(0);
-    setSecondsLeft(totalQuizSeconds);
+    setTotalQuizSeconds(freshTotal);
+    setSecondsLeft(freshTotal);
     handledQuizTimeoutRef.current = false;
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
