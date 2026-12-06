@@ -224,3 +224,34 @@ export function playSessionCompleteSound(): void {
     gainValue: 0.12,
   });
 }
+
+/** Tiếng "tick" gỗ cực nhẹ ở những giây cuối để kéo lại sự tập trung. */
+export function playTimerTickSound(urgent = false): void {
+  playTone({
+    freqStart: urgent ? 880 : 660,
+    freqEnd: urgent ? 740 : 580,
+    duration: 0.04,
+    type: 'sine',
+    gainValue: urgent ? 0.05 : 0.03,
+  });
+}
+
+/** Âm báo nhẹ nhàng khi hết thời gian 1 câu/bảng (trầm ấm, không gây giật mình). */
+export function playTimerExpiredSound(): void {
+  playTone({
+    freqStart: 392,
+    freqEnd: 293.66,
+    duration: 0.18,
+    delay: 0,
+    type: 'triangle',
+    gainValue: 0.08,
+  });
+  playTone({
+    freqStart: 293.66,
+    freqEnd: 220,
+    duration: 0.22,
+    delay: 0.15,
+    type: 'triangle',
+    gainValue: 0.07,
+  });
+}

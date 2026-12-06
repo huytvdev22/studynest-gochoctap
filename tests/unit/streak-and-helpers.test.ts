@@ -72,8 +72,19 @@ import {
   playCardSelectSound,
   playQuizCorrectSound,
   playSessionCompleteSound,
+  playTimerExpiredSound,
+  playTimerTickSound,
   setSfxEnabled,
 } from '@/lib/soundEffects';
+import {
+  BASE_QUESTION_SECONDS,
+  formatCountdownLabel,
+  getCardTimerSeconds,
+  getMatchingBoardTimerSeconds,
+  getQuizTakeTotalSeconds,
+  getSecondsForSrsBucket,
+  getTimerUrgencyLevel,
+} from '@/lib/studyTimer';
 import { Timestamp } from 'firebase/firestore';
 import type {
   Assignment,
@@ -1486,7 +1497,179 @@ describe('Flashcard Verification Flow & SRS Anti-Cheat Gate', () => {
       playCardEncouragingSound();
       playQuizCorrectSound();
       playSessionCompleteSound();
+      playTimerTickSound(false);
+      playTimerTickSound(true);
+      playTimerExpiredSound();
     }).not.toThrow();
+  });
+});
+
+describe('Study Timer Engine (Thích ứng SRS & Hiệu ứng đếm ngược)', () => {
+  const todayStr = '2026-12-06';
+
+  it('tính thời gian chuẩn 30s, từ chưa thuộc/mới lâu hơn và từ đã thuộc ngắn hơn', () => {
+    expect(BASE_QUESTION_SECONDS).toBe(30);
+    expect(getSecondsForSrsBucket('due_soon')).toBe(30);
+    expect(getSecondsForSrsBucket('struggling')).toBeGreaterThan(30);
+    expect(getSecondsForSrsBucket('new')).toBeGreaterThan(30);
+    expect(getSecondsForSrsBucket('mastered')).toBeLessThan(30);
+  });
+
+  it('tính thời gian cho từng thẻ Flashcard và bảng Nối từ theo trạng thái SRS', () => {
+    const cards: StudyDeckCard[] = [
+      {
+        lessonId: 'les_1',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: { term: 'apple', meaning: 'quả táo', example: '' },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: { term: 'book', meaning: 'quyển sách', example: '' },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: { term: 'cat', meaning: 'con mèo', example: '' },
+      },
+    ];
+
+    const makeSrs = (
+      lessonId: string,
+      term: string,
+      meaning: string,
+      level: 0 | 1 | 2 | 3,
+      nextReviewDate: string
+    ): SrsCardProgress => ({
+      key: makeSrsCardKey(lessonId, term),
+      lessonId,
+      subject: 'English',
+      unitTitle: 'Unit 1',
+      term,
+      meaning,
+      example: '',
+      level,
+      streakCorrect: level >= 2 ? level - 1 : 0,
+      lastReviewedDate: '2026-12-05',
+      nextReviewDate,
+    });
+
+    const srsStates: Record<string, SrsCardProgress> = {
+      [makeSrsCardKey('les_1', 'apple')]: makeSrs('les_1', 'apple', 'quả táo', 1, '2026-12-06'),
+      [makeSrsCardKey('les_1', 'book')]: makeSrs('les_1', 'book', 'quyển sách', 2, '2026-12-08'),
+      [makeSrsCardKey('les_1', 'cat')]: makeSrs('les_1', 'cat', 'con mèo', 3, '2026-12-15'),
+    };
+
+    const tApple = getCardTimerSeconds({ card: cards[0], srsStates, todayStr });
+    const tBook = getCardTimerSeconds({ card: cards[1], srsStates, todayStr });
+    const tCat = getCardTimerSeconds({ card: cards[2], srsStates, todayStr });
+
+    expect(tApple).toBe(45);
+    expect(tBook).toBe(30);
+    expect(tCat).toBe(20);
+
+    expect(
+      getMatchingBoardTimerSeconds({ cards, srsStates, todayStr })
+    ).toBe(tApple + tBook + tCat);
+  });
+
+  it('QuizTakeModal nhân 30s theo số câu và cộng/giảm theo độ thuộc từ liên quan', () => {
+    const sampleLessons: Lesson[] = [
+      {
+        id: 'les_en',
+        classId: 'cls_1',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        title: 'Lesson 1',
+        goal: '',
+        keywords: [
+          { term: 'pen', meaning: 'cây bút', example: '' },
+          { term: 'desk', meaning: 'cái bàn', example: '' },
+        ],
+        explanation: '',
+        resourceUrl: '',
+        status: 'published',
+        createdBy: 'teacher',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      },
+    ];
+
+    const generalQuestions = [
+      { id: 'q1', question: '1 + 1 = ?', options: ['1', '2', '3', '4'], correctIndex: 1, explanation: '' },
+      { id: 'q2', question: '2 + 2 = ?', options: ['2', '3', '4', '5'], correctIndex: 2, explanation: '' },
+      { id: 'q3', question: '3 + 3 = ?', options: ['5', '6', '7', '8'], correctIndex: 1, explanation: '' },
+    ];
+
+    expect(
+      getQuizTakeTotalSeconds({
+        questions: generalQuestions,
+        lessons: sampleLessons,
+        srsStates: {},
+        todayStr,
+      })
+    ).toBe(90);
+
+    const mixedQuestions = [
+      { id: 'q1', question: 'Nghĩa của pen?', options: ['bút', 'vở'], correctIndex: 0, explanation: '', relatedTerm: 'pen' },
+      { id: 'q2', question: 'Nghĩa của desk?', options: ['bàn', 'ghế'], correctIndex: 0, explanation: '', relatedTerm: 'desk' },
+    ];
+
+    const srsStates: Record<string, SrsCardProgress> = {
+      [makeSrsCardKey('les_en', 'pen')]: {
+        key: makeSrsCardKey('les_en', 'pen'),
+        lessonId: 'les_en',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        term: 'pen',
+        meaning: 'cây bút',
+        example: '',
+        level: 1,
+        streakCorrect: 0,
+        lastReviewedDate: '2026-12-05',
+        nextReviewDate: '2026-12-06',
+      },
+      [makeSrsCardKey('les_en', 'desk')]: {
+        key: makeSrsCardKey('les_en', 'desk'),
+        lessonId: 'les_en',
+        subject: 'English',
+        unitTitle: 'Unit 1',
+        term: 'desk',
+        meaning: 'cái bàn',
+        example: '',
+        level: 3,
+        streakCorrect: 2,
+        lastReviewedDate: '2026-12-01',
+        nextReviewDate: '2026-12-15',
+      },
+    };
+
+    expect(
+      getQuizTakeTotalSeconds({
+        questions: mixedQuestions,
+        lessons: sampleLessons,
+        srsStates,
+        todayStr,
+      })
+    ).toBe(45 + 20);
+  });
+
+  it('phân ngưỡng hiệu ứng khẩn cấp và format nhãn đếm ngược chính xác', () => {
+    expect(getTimerUrgencyLevel(25, 30)).toBe('calm');
+    expect(getTimerUrgencyLevel(15, 30)).toBe('warning');
+    expect(getTimerUrgencyLevel(7, 30)).toBe('critical');
+    expect(getTimerUrgencyLevel(4, 30)).toBe('critical');
+    expect(getTimerUrgencyLevel(0, 30)).toBe('expired');
+
+    expect(formatCountdownLabel(45)).toBe('45s');
+    expect(formatCountdownLabel(90)).toBe('1:30');
+    expect(formatCountdownLabel(300)).toBe('5:00');
   });
 });
 

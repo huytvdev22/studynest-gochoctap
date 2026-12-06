@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   CheckCircle2,
@@ -9,13 +10,18 @@ import {
   Lock,
   Music,
   PartyPopper,
+  Pause,
+  Play,
   RotateCw,
   ShieldCheck,
+  Timer,
+  TimerOff,
   Turtle,
   Volume2,
   VolumeX,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/ModalPortal';
 import {
@@ -33,6 +39,8 @@ import {
   playCardSelectSound,
   playQuizCorrectSound,
   playSessionCompleteSound,
+  playTimerExpiredSound,
+  playTimerTickSound,
   setSfxEnabled,
 } from '@/lib/soundEffects';
 import type {
@@ -64,8 +72,144 @@ import {
   type StudyDeckCard,
   type VerificationPlan,
 } from '@/lib/flashcardVerification';
+import {
+  BASE_QUESTION_SECONDS,
+  FLASHCARD_BACK_DECISION_SECONDS,
+  formatCountdownLabel,
+  getCardTimerSeconds,
+  getMatchingBoardTimerSeconds,
+  getQuizTakeTotalSeconds,
+  getSrsTimingHint,
+  getTimerUrgencyLevel,
+  QUIZ_INACTIVITY_NUDGE_SECONDS,
+  type TimerUrgencyLevel,
+} from '@/lib/studyTimer';
 
 export type { StudyDeckCard };
+
+function getUrgencyFrameClass(
+  urgency: TimerUrgencyLevel,
+  enabled: boolean,
+  paused: boolean
+): string {
+  if (!enabled || paused) return '';
+  if (urgency === 'warning') {
+    return 'ring-2 ring-amber-400/50 transition-shadow duration-300';
+  }
+  if (urgency === 'critical') {
+    return 'ring-2 ring-rose-500/75 shadow-lg shadow-rose-500/15 transition-shadow duration-300';
+  }
+  if (urgency === 'expired') {
+    return 'ring-2 ring-rose-500/80 animate-btn-shake';
+  }
+  return '';
+}
+
+function FocusCountdownBar({
+  secondsLeft,
+  totalSeconds,
+  enabled,
+  paused,
+  hintLabel,
+  expiredLabel,
+  compact = false,
+}: {
+  secondsLeft: number;
+  totalSeconds: number;
+  enabled: boolean;
+  paused: boolean;
+  hintLabel?: string;
+  expiredLabel?: string;
+  compact?: boolean;
+}) {
+  if (!enabled) return null;
+
+  const urgency = getTimerUrgencyLevel(secondsLeft, totalSeconds);
+  const percent =
+    totalSeconds > 0
+      ? Math.max(0, Math.min(100, (secondsLeft / totalSeconds) * 100))
+      : 0;
+
+  const boxStyle = paused
+    ? 'border-slate-200 bg-slate-50/90 text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300'
+    : urgency === 'expired'
+    ? 'border-rose-400 bg-rose-100/90 text-rose-900 animate-btn-shake dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-200'
+    : urgency === 'critical'
+    ? 'border-rose-400 bg-rose-50/95 text-rose-900 ring-1 ring-rose-400/50 dark:border-rose-700 dark:bg-rose-950/45 dark:text-rose-200'
+    : urgency === 'warning'
+    ? 'border-amber-300 bg-amber-50/90 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+    : 'border-emerald-200/90 bg-emerald-50/60 text-emerald-900 dark:border-emerald-900/70 dark:bg-emerald-950/25 dark:text-emerald-200';
+
+  const badgeStyle = paused
+    ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+    : urgency === 'expired'
+    ? 'bg-rose-700 text-white'
+    : urgency === 'critical'
+    ? 'bg-rose-600 text-white animate-timer-pulse shadow-xs'
+    : urgency === 'warning'
+    ? 'bg-amber-500 text-white'
+    : 'bg-emerald-600 text-white';
+
+  const barStyle = paused
+    ? 'bg-slate-400'
+    : urgency === 'expired'
+    ? 'bg-rose-600'
+    : urgency === 'critical'
+    ? 'bg-gradient-to-r from-rose-500 via-orange-400 to-rose-600 animate-timer-shimmer'
+    : urgency === 'warning'
+    ? 'bg-amber-500'
+    : 'bg-emerald-500';
+
+  const statusText = paused
+    ? 'Đang tạm dừng đồng hồ'
+    : urgency === 'expired'
+    ? expiredLabel || 'Hết giờ rồi!'
+    : urgency === 'critical'
+    ? 'Sắp hết giờ rồi!'
+    : urgency === 'warning'
+    ? 'Tăng tốc nhẹ nhé'
+    : hintLabel || 'Đang tập trung';
+
+  return (
+    <div
+      className={`rounded-2xl border transition-colors duration-300 ${
+        compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
+      } ${boxStyle}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {urgency === 'expired' && !paused ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+          ) : (
+            <Timer
+              className={`h-4 w-4 shrink-0 ${
+                !paused && (urgency === 'warning' || urgency === 'critical')
+                  ? 'animate-timer-wiggle'
+                  : ''
+              }`}
+            />
+          )}
+          <span className="text-[11px] sm:text-xs font-bold truncate">
+            {statusText}
+          </span>
+        </div>
+
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-black tabular-nums shrink-0 transition-colors ${badgeStyle}`}
+        >
+          {formatCountdownLabel(secondsLeft)}
+        </span>
+      </div>
+
+      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/80 dark:bg-slate-900/80">
+        <div
+          className={`h-full rounded-full transition-[width,background-color] duration-1000 linear ${barStyle}`}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function SrsStatusBadge({
   bucket,
@@ -306,6 +450,26 @@ export function FlashcardStudyModal({
   // Giai đoạn 4: Hoàn thành & Lưu
   const [saving, setSaving] = useState<boolean>(false);
 
+  // Đồng hồ tập trung chống sao nhãng (thích ứng theo mức nhớ SRS)
+  const [timerEnabled, setTimerEnabled] = useState<boolean>(true);
+  const [timerPaused, setTimerPaused] = useState<boolean>(false);
+  const [timedOutBoardIds, setTimedOutBoardIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [boardRetryNonce, setBoardRetryNonce] = useState<number>(0);
+  const [quizTimedOutIds, setQuizTimedOutIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [fastQuizCorrectIds, setFastQuizCorrectIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [fastMatchingBoards, setFastMatchingBoards] = useState<
+    Record<string, boolean>
+  >({});
+  const [fcTimeoutNotice, setFcTimeoutNotice] = useState<string | null>(null);
+  const handledTimeoutKeyRef = useRef<string | null>(null);
+  const onStepTimeoutRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     if (phase === 'finished') {
       triggerGrandConfetti();
@@ -338,6 +502,134 @@ export function FlashcardStudyModal({
 
   const currentBoard = verificationPlan.matchingBoards[boardIndex];
   const currentQuizItem = verificationPlan.quizItems[quizIndex];
+
+  const isCurrentBoardCompleted = Boolean(
+    currentBoard && matchedKeysOnBoard.length === currentBoard.leftItems.length
+  );
+  const isCurrentBoardTimedOut = Boolean(
+    currentBoard && timedOutBoardIds[currentBoard.id]
+  );
+
+  const activeStepTimer = useMemo(() => {
+    if (isReferencePreview || phase === 'finished') {
+      return {
+        key: 'idle',
+        total: BASE_QUESTION_SECONDS,
+        active: false,
+        hintLabel: '',
+      };
+    }
+
+    if (phase === 'flashcard' && currentCard) {
+      if (flipped) {
+        return {
+          key: `fc_back_${currentIndex}`,
+          total: FLASHCARD_BACK_DECISION_SECONDS,
+          active: timerEnabled && !fcFeedback,
+          hintLabel: 'Chọn mức nhớ để qua thẻ tiếp',
+        };
+      }
+      return {
+        key: `fc_front_${currentIndex}`,
+        total: getCardTimerSeconds({ card: currentCard, srsStates, todayStr }),
+        active: timerEnabled && !fcFeedback,
+        hintLabel: getSrsTimingHint(currentBucket),
+      };
+    }
+
+    if (phase === 'matching' && currentBoard) {
+      const boardSeconds = getMatchingBoardTimerSeconds({
+        cards: currentBoard.leftItems.map((i) => i.card),
+        srsStates,
+        todayStr,
+      });
+      return {
+        key: `match_${currentBoard.id}_${boardRetryNonce}`,
+        total: boardSeconds,
+        active:
+          timerEnabled && !isCurrentBoardCompleted && !isCurrentBoardTimedOut,
+        hintLabel: 'Nhịp nối từ (theo độ thuộc thẻ)',
+      };
+    }
+
+    if (phase === 'quiz' && currentQuizItem) {
+      const quizCardBucket = classifySrsCardBucket(
+        srsStates[currentQuizItem.cardKey],
+        todayStr
+      );
+      const isAnswered = quizAnswers[currentQuizItem.id] !== undefined;
+      const isTimedOut = Boolean(quizTimedOutIds[currentQuizItem.id]);
+      return {
+        key: `quiz_${currentQuizItem.id}`,
+        total: getCardTimerSeconds({
+          card: currentQuizItem.card,
+          srsStates,
+          todayStr,
+        }),
+        active: timerEnabled && !isAnswered && !isTimedOut,
+        hintLabel: getSrsTimingHint(quizCardBucket),
+      };
+    }
+
+    return {
+      key: 'idle',
+      total: BASE_QUESTION_SECONDS,
+      active: false,
+      hintLabel: '',
+    };
+  }, [
+    isReferencePreview,
+    phase,
+    currentCard,
+    flipped,
+    currentIndex,
+    fcFeedback,
+    timerEnabled,
+    srsStates,
+    todayStr,
+    currentBucket,
+    currentBoard,
+    boardRetryNonce,
+    isCurrentBoardCompleted,
+    isCurrentBoardTimedOut,
+    currentQuizItem,
+    quizAnswers,
+    quizTimedOutIds,
+  ]);
+
+  const [secondsLeft, setSecondsLeft] = useState<number>(activeStepTimer.total);
+
+  useEffect(() => {
+    handledTimeoutKeyRef.current = null;
+    setSecondsLeft(activeStepTimer.total);
+  }, [activeStepTimer.key, activeStepTimer.total]);
+
+  useEffect(() => {
+    if (!activeStepTimer.active || timerPaused || secondsLeft <= 0) {
+      return;
+    }
+    const interval = setInterval(() => {
+      setSecondsLeft((prev) => {
+        const next = Math.max(0, prev - 1);
+        if (next >= 1 && next <= 5) {
+          playTimerTickSound(next <= 3);
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [activeStepTimer.active, timerPaused, secondsLeft]);
+
+  useEffect(() => {
+    if (!activeStepTimer.active || timerPaused || secondsLeft !== 0) {
+      return;
+    }
+    if (handledTimeoutKeyRef.current === activeStepTimer.key) {
+      return;
+    }
+    handledTimeoutKeyRef.current = activeStepTimer.key;
+    onStepTimeoutRef.current();
+  }, [activeStepTimer.active, activeStepTimer.key, timerPaused, secondsLeft]);
 
   // Tự động phát âm mặt trước khi đang ở chế độ Lật thẻ
   useEffect(() => {
@@ -464,6 +756,14 @@ export function FlashcardStudyModal({
     setQuizIndex(0);
     setQuizAnswers({});
     setQuizResultsByKey({});
+    setTimedOutBoardIds({});
+    setBoardRetryNonce(0);
+    setQuizTimedOutIds({});
+    setFastQuizCorrectIds({});
+    setFastMatchingBoards({});
+    setFcTimeoutNotice(null);
+    setTimerPaused(false);
+    handledTimeoutKeyRef.current = null;
 
     if (plan.matchingBoards.length > 0) {
       setPhase('matching');
@@ -476,6 +776,7 @@ export function FlashcardStudyModal({
 
   const handleFlipCard = () => {
     playCardFlipSound();
+    setFcTimeoutNotice(null);
     if (isReferencePreview) {
       setRefFlipped((f) => !f);
     } else {
@@ -485,7 +786,8 @@ export function FlashcardStudyModal({
 
   const handleFlashcardChoice = (
     choice: 'forgot' | 'understood',
-    event?: React.MouseEvent
+    event?: React.MouseEvent,
+    customFeedbackText?: string
   ) => {
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
 
@@ -506,15 +808,20 @@ export function FlashcardStudyModal({
       [cardKey]: choice,
     };
     setFlashcardChoices(updatedChoices);
+    setFcTimeoutNotice(null);
     setFcFeedback(
       choice === 'forgot'
         ? {
             type: 'forgot',
-            text: `Rất trung thực! Hệ thống đã đánh dấu "${currentCard.keyword.term}" để em ôn kỹ hơn.`,
+            text:
+              customFeedbackText ||
+              `Rất trung thực! Hệ thống đã đánh dấu "${currentCard.keyword.term}" để em ôn kỹ hơn.`,
           }
         : {
             type: 'understood',
-            text: `Đã ghi nhận làm quen! Từ "${currentCard.keyword.term}" sẽ vào vòng kiểm chứng.`,
+            text:
+              customFeedbackText ||
+              `Đã ghi nhận làm quen! Từ "${currentCard.keyword.term}" sẽ vào vòng kiểm chứng.`,
           }
     );
 
@@ -535,7 +842,13 @@ export function FlashcardStudyModal({
     rightKey: string,
     event?: React.MouseEvent
   ) => {
-    if (!currentBoard || matchedKeysOnBoard.includes(rightKey)) return;
+    if (
+      !currentBoard ||
+      isCurrentBoardTimedOut ||
+      matchedKeysOnBoard.includes(rightKey)
+    ) {
+      return;
+    }
     if (!selectedLeftKey) {
       setMatchBanner({
         type: 'info',
@@ -557,6 +870,16 @@ export function FlashcardStudyModal({
       if (completedCurrentBoard) {
         playQuizCorrectSound();
         triggerMiniConfetti(origin);
+        if (
+          timerEnabled &&
+          activeStepTimer.total > 0 &&
+          secondsLeft / activeStepTimer.total > 0.5
+        ) {
+          setFastMatchingBoards((prev) => ({
+            ...prev,
+            [currentBoard.id]: true,
+          }));
+        }
       } else {
         playCardGoodSound();
         triggerGoodFeedbackBurst(origin);
@@ -598,6 +921,17 @@ export function FlashcardStudyModal({
     }
   };
 
+  const handleRetryCurrentBoard = () => {
+    if (!currentBoard) return;
+    playCardNavigateSound();
+    setSelectedLeftKey(null);
+    setMatchErrorPair(null);
+    setMatchBanner(null);
+    setMatchedKeysOnBoard([]);
+    setTimedOutBoardIds((prev) => ({ ...prev, [currentBoard.id]: false }));
+    setBoardRetryNonce((n) => n + 1);
+  };
+
   const handleNextMatchingStep = () => {
     playCardNavigateSound();
     setSelectedLeftKey(null);
@@ -618,7 +952,11 @@ export function FlashcardStudyModal({
     optIndex: number,
     event?: React.MouseEvent
   ) => {
-    if (!currentQuizItem || quizAnswers[currentQuizItem.id] !== undefined) {
+    if (
+      !currentQuizItem ||
+      quizAnswers[currentQuizItem.id] !== undefined ||
+      quizTimedOutIds[currentQuizItem.id]
+    ) {
       return;
     }
     const isCorrect = optIndex === currentQuizItem.correctIndex;
@@ -629,6 +967,16 @@ export function FlashcardStudyModal({
     if (isCorrect) {
       playQuizCorrectSound();
       triggerMiniConfetti(origin);
+      if (
+        timerEnabled &&
+        activeStepTimer.total > 0 &&
+        secondsLeft / activeStepTimer.total > 0.5
+      ) {
+        setFastQuizCorrectIds((prev) => ({
+          ...prev,
+          [currentQuizItem.id]: true,
+        }));
+      }
     } else {
       playCardEncouragingSound();
       triggerEncouragingFeedbackBurst(origin);
@@ -653,6 +1001,62 @@ export function FlashcardStudyModal({
     }
   };
 
+  onStepTimeoutRef.current = () => {
+    if (isReferencePreview || phase === 'finished') return;
+
+    if (phase === 'flashcard' && currentCard) {
+      playTimerExpiredSound();
+      if (!flipped) {
+        setFlipped(true);
+        setFcTimeoutNotice(
+          'Hết giờ nhẩm nghĩa! Em xem lại nghĩa rồi chọn mức nhớ bên dưới nhé.'
+        );
+      } else if (!fcFeedback) {
+        handleFlashcardChoice(
+          'forgot',
+          undefined,
+          `Hết giờ chọn mức nhớ — Hệ thống đã đánh dấu "${currentCard.keyword.term}" để em ôn lại.`
+        );
+      }
+      return;
+    }
+
+    if (phase === 'matching' && currentBoard && !isCurrentBoardCompleted) {
+      playTimerExpiredSound();
+      setTimedOutBoardIds((prev) => ({ ...prev, [currentBoard.id]: true }));
+      setSelectedLeftKey(null);
+      setMatchErrorPair(null);
+      const unmatchedKeys = currentBoard.leftItems
+        .map((i) => i.key)
+        .filter((k) => !matchedKeysOnBoard.includes(k));
+      if (unmatchedKeys.length > 0) {
+        setMatchMistakenKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of unmatchedKeys) next.add(k);
+          return Array.from(next);
+        });
+      }
+      setMatchBanner({
+        type: 'error',
+        text: `Hết giờ tập trung! ${unmatchedKeys.length} cặp chưa nối xong đã được xếp vào Cần ôn (+1 ngày).`,
+      });
+      return;
+    }
+
+    if (
+      phase === 'quiz' &&
+      currentQuizItem &&
+      quizAnswers[currentQuizItem.id] === undefined
+    ) {
+      playTimerExpiredSound();
+      setQuizTimedOutIds((prev) => ({ ...prev, [currentQuizItem.id]: true }));
+      setQuizResultsByKey((prev) => ({
+        ...prev,
+        [currentQuizItem.cardKey]: false,
+      }));
+    }
+  };
+
   const handleRestartSession = () => {
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
     if (matchErrorTimerRef.current) clearTimeout(matchErrorTimerRef.current);
@@ -670,6 +1074,7 @@ export function FlashcardStudyModal({
     setFlipped(false);
     setFlashcardChoices({});
     setFcFeedback(null);
+    setFcTimeoutNotice(null);
     setBoardIndex(0);
     setSelectedLeftKey(null);
     setMatchedKeysOnBoard([]);
@@ -678,9 +1083,16 @@ export function FlashcardStudyModal({
     setMatchMistakeCount(0);
     setMatchErrorPair(null);
     setMatchBanner(null);
+    setTimedOutBoardIds({});
+    setBoardRetryNonce(0);
     setQuizIndex(0);
     setQuizAnswers({});
     setQuizResultsByKey({});
+    setQuizTimedOutIds({});
+    setFastQuizCorrectIds({});
+    setFastMatchingBoards({});
+    setTimerPaused(false);
+    handledTimeoutKeyRef.current = null;
 
     if (resolvedMode === 'verify') {
       if (freshPlan.matchingBoards.length > 0) setPhase('matching');
@@ -729,9 +1141,14 @@ export function FlashcardStudyModal({
   ];
   const activeStepIdx = stepperItems.findIndex((s) => s.id === phase);
 
-  const isBoardCompleted = Boolean(
-    currentBoard && matchedKeysOnBoard.length === currentBoard.leftItems.length
+  const isBoardCompleted = isCurrentBoardCompleted;
+  const activeUrgency = getTimerUrgencyLevel(
+    secondsLeft,
+    activeStepTimer.total
   );
+  const fastAnswerCount =
+    Object.keys(fastQuizCorrectIds).length +
+    Object.keys(fastMatchingBoards).length;
 
   const masteredCount = sessionOutcomes.filter(
     (o) => o.nextState.level >= 3
@@ -790,7 +1207,79 @@ export function FlashcardStudyModal({
             </h2>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+            {phase !== 'finished' && !isReferencePreview && timerEnabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  playCardSelectSound();
+                  setTimerPaused((p) => !p);
+                }}
+                title={
+                  timerPaused
+                    ? 'Tiếp tục đồng hồ tập trung'
+                    : 'Tạm dừng đồng hồ (khi cần giải thích thêm)'
+                }
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                  timerPaused
+                    ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                }`}
+              >
+                {timerPaused ? (
+                  <>
+                    <Play className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    <span className="hidden sm:inline">Tiếp tục</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Tạm dừng</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {phase !== 'finished' && !isReferencePreview && (
+              <button
+                type="button"
+                onClick={() => {
+                  playCardSelectSound();
+                  setTimerEnabled((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setTimerPaused(false);
+                      setSecondsLeft(activeStepTimer.total);
+                      handledTimeoutKeyRef.current = null;
+                    }
+                    return next;
+                  });
+                }}
+                title={
+                  timerEnabled
+                    ? 'Tắt hẹn giờ tập trung'
+                    : 'Bật hẹn giờ tập trung'
+                }
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                  timerEnabled
+                    ? 'border border-brand-300 bg-brand-50 text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300'
+                    : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
+                }`}
+              >
+                {timerEnabled ? (
+                  <>
+                    <Timer className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                    <span className="hidden sm:inline">Hẹn giờ: Bật</span>
+                  </>
+                ) : (
+                  <>
+                    <TimerOff className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Hẹn giờ: Tắt</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1015,6 +1504,15 @@ export function FlashcardStudyModal({
               </div>
             )}
 
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {fastAnswerCount > 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-extrabold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                  <Zap className="h-3.5 w-3.5 text-amber-500" />
+                  Phản xạ nhanh: {fastAnswerCount} lượt
+                </span>
+              )}
+            </div>
+
             <div className="flex flex-wrap justify-center gap-3 pt-1">
               <button
                 type="button"
@@ -1038,6 +1536,20 @@ export function FlashcardStudyModal({
         ) : phase === 'matching' && !isReferencePreview && currentBoard ? (
           /* GIAI ĐOẠN 2: NỐI TỪ 2 CỘT */
           <div className="mt-4 space-y-4 animate-card-next">
+            <FocusCountdownBar
+              secondsLeft={secondsLeft}
+              totalSeconds={activeStepTimer.total}
+              enabled={timerEnabled}
+              paused={timerPaused}
+              hintLabel={activeStepTimer.hintLabel}
+              expiredLabel="Hết giờ nối từ!"
+            />
+            {isBoardCompleted && fastMatchingBoards[currentBoard.id] && (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <Zap className="h-3.5 w-3.5 text-amber-500" />
+                Phản xạ nhanh! Em nối xong bảng khi vẫn còn nhiều thời gian.
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -1084,7 +1596,13 @@ export function FlashcardStudyModal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+            <div
+              className={`grid grid-cols-2 gap-2.5 sm:gap-4 rounded-2xl p-1 transition ${getUrgencyFrameClass(
+                activeUrgency,
+                timerEnabled && !isBoardCompleted && !isCurrentBoardTimedOut,
+                timerPaused
+              )}`}
+            >
               {/* Cột trái */}
               <div className="space-y-2 min-w-0">
                 <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -1109,7 +1627,7 @@ export function FlashcardStudyModal({
                     >
                       <button
                         type="button"
-                        disabled={isMatched}
+                        disabled={isMatched || isCurrentBoardTimedOut}
                         onClick={() => {
                           playCardSelectSound();
                           setSelectedLeftKey((prev) =>
@@ -1162,11 +1680,11 @@ export function FlashcardStudyModal({
                   const isMatched = matchedKeysOnBoard.includes(item.key);
                   const isError = matchErrorPair?.rightKey === item.key;
                   return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      disabled={isMatched}
-                      onClick={(e) => handleSelectMatchRight(item.key, e)}
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={isMatched || isCurrentBoardTimedOut}
+                        onClick={(e) => handleSelectMatchRight(item.key, e)}
                       className={`w-full min-h-[52px] rounded-2xl border px-3 py-2.5 text-left flex items-center justify-between gap-2 transition disabled:cursor-default ${
                         isMatched
                           ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 opacity-85'
@@ -1187,10 +1705,22 @@ export function FlashcardStudyModal({
               </div>
             </div>
 
-            <div className="flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+              {isCurrentBoardTimedOut && !isBoardCompleted ? (
+                <button
+                  type="button"
+                  onClick={handleRetryCurrentBoard}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 active:scale-95 transition dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  Làm lại bảng này
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
-                disabled={!isBoardCompleted}
+                disabled={!isBoardCompleted && !isCurrentBoardTimedOut}
                 onClick={handleNextMatchingStep}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
               >
@@ -1210,7 +1740,10 @@ export function FlashcardStudyModal({
           (() => {
             const chosenIdx = quizAnswers[currentQuizItem.id];
             const isAnswered = chosenIdx !== undefined;
+            const isQuizTimedOut = Boolean(quizTimedOutIds[currentQuizItem.id]);
+            const isQuizResolved = isAnswered || isQuizTimedOut;
             const isCorrect = isAnswered && chosenIdx === currentQuizItem.correctIndex;
+            const isFastCorrect = Boolean(fastQuizCorrectIds[currentQuizItem.id]);
             const quizCardTts = resolveCardTtsLang(currentQuizItem.card);
             const prevCardSrs = srsStates[currentQuizItem.cardKey];
             const canGraduate = Boolean(
@@ -1222,6 +1755,14 @@ export function FlashcardStudyModal({
 
             return (
               <div className="mt-4 space-y-4 animate-card-next">
+                <FocusCountdownBar
+                  secondsLeft={secondsLeft}
+                  totalSeconds={activeStepTimer.total}
+                  enabled={timerEnabled}
+                  paused={timerPaused}
+                  hintLabel={activeStepTimer.hintLabel}
+                  expiredLabel="Hết giờ câu này!"
+                />
                 <div className="flex items-center justify-between text-xs font-bold text-slate-500">
                   <span>
                     Câu kiểm chứng {quizIndex + 1} / {verificationPlan.quizItems.length}
@@ -1243,7 +1784,13 @@ export function FlashcardStudyModal({
                   />
                 </div>
 
-                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/40">
+                <div
+                  className={`rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/40 ${getUrgencyFrameClass(
+                    activeUrgency,
+                    timerEnabled && !isQuizResolved,
+                    timerPaused
+                  )}`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
                       {currentQuizItem.prompt}
@@ -1290,7 +1837,7 @@ export function FlashcardStudyModal({
 
                       let optClass =
                         'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
-                      if (isAnswered) {
+                      if (isQuizResolved) {
                         if (isOptionCorrect) {
                           optClass =
                             'border-emerald-600 bg-emerald-50 text-emerald-950 font-extrabold dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-200';
@@ -1310,7 +1857,7 @@ export function FlashcardStudyModal({
                         >
                           <button
                             type="button"
-                            disabled={isAnswered}
+                            disabled={isQuizResolved}
                             onClick={(e) =>
                               handleAnswerVerificationQuiz(optIdx, e)
                             }
@@ -1320,7 +1867,7 @@ export function FlashcardStudyModal({
                               {String.fromCharCode(65 + optIdx)}
                             </span>
                             <span className="flex-1 break-words">{opt}</span>
-                            {isAnswered && isOptionCorrect && (
+                            {isQuizResolved && isOptionCorrect && (
                               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                             )}
                             {isAnswered && isPicked && !isOptionCorrect && (
@@ -1343,24 +1890,41 @@ export function FlashcardStudyModal({
                     })}
                   </div>
 
-                  {/* Phản hồi sau khi chọn */}
-                  {isAnswered && (
+                  {/* Phản hồi sau khi chọn hoặc hết giờ */}
+                  {isQuizResolved && (
                     isCorrect ? (
-                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900 flex items-center gap-2 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                        <span>
-                          {canGraduate
-                            ? 'Chính xác! Thẻ này đã vượt qua kiểm chứng ở ngày ôn mới và đạt Đã nhớ kỹ (+14 ngày).'
-                            : 'Chính xác! Ghi nhận Tạm nhớ (+3 ngày) và sẽ chốt Đã nhớ kỹ ở lần ôn tới.'}
-                        </span>
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900 flex flex-wrap items-center justify-between gap-2 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                          <span>
+                            {canGraduate
+                              ? 'Chính xác! Thẻ này đã vượt qua kiểm chứng ở ngày ôn mới và đạt Đã nhớ kỹ (+14 ngày).'
+                              : 'Chính xác! Ghi nhận Tạm nhớ (+3 ngày) và sẽ chốt Đã nhớ kỹ ở lần ôn tới.'}
+                          </span>
+                        </div>
+                        {isFastCorrect && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                            <Zap className="h-3 w-3 text-amber-300" />
+                            Phản xạ nhanh!
+                          </span>
+                        )}
                       </div>
                     ) : (
-                      /* Bung lại thẻ Flashcard đầy đủ khi trả lời sai */
+                      /* Bung lại thẻ Flashcard đầy đủ khi trả lời sai hoặc hết giờ */
                       <div className="rounded-2xl border border-rose-300 bg-rose-50/80 p-4 space-y-2.5 dark:border-rose-900 dark:bg-rose-950/35">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800 dark:text-rose-300">
-                            <XCircle className="h-4 w-4" />
-                            Chưa đúng — Xem lại thẻ ghi nhớ ngay bên dưới:
+                            {isQuizTimedOut && !isAnswered ? (
+                              <>
+                                <AlertCircle className="h-4 w-4" />
+                                Hết giờ rồi — Xem lại thẻ ghi nhớ ngay bên dưới:
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="h-4 w-4" />
+                                Chưa đúng — Xem lại thẻ ghi nhớ ngay bên dưới:
+                              </>
+                            )}
                           </span>
                           <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
                             Tự động xếp Cần ôn (+1 ngày)
@@ -1428,7 +1992,7 @@ export function FlashcardStudyModal({
                 <div className="flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
                   <button
                     type="button"
-                    disabled={!isAnswered}
+                    disabled={!isQuizResolved}
                     onClick={handleNextQuizQuestion}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -1462,6 +2026,29 @@ export function FlashcardStudyModal({
                   <ShieldCheck className="h-3 w-3" />
                   <span>Vào kiểm chứng</span>
                 </button>
+              </div>
+            )}
+
+            {!isReferencePreview && (
+              <FocusCountdownBar
+                secondsLeft={secondsLeft}
+                totalSeconds={activeStepTimer.total}
+                enabled={timerEnabled}
+                paused={timerPaused}
+                hintLabel={activeStepTimer.hintLabel}
+                expiredLabel={
+                  flipped
+                    ? 'Hết thời gian chọn mức nhớ!'
+                    : 'Hết giờ nhẩm nghĩa!'
+                }
+                compact
+              />
+            )}
+
+            {!isReferencePreview && fcTimeoutNotice && !fcFeedback && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-900 flex items-center gap-2 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{fcTimeoutNotice}</span>
               </div>
             )}
 
@@ -1509,9 +2096,13 @@ export function FlashcardStudyModal({
                   aria-label={
                     activeFlashcardFlipped ? 'Lật về mặt trước' : 'Lật xem mặt sau'
                   }
-                  className={`relative w-full min-h-[270px] cursor-pointer transition-transform duration-500 preserve-3d ${
+                  className={`relative w-full min-h-[270px] cursor-pointer transition-transform duration-500 preserve-3d rounded-3xl ${
                     activeFlashcardFlipped ? 'rotate-y-180' : ''
-                  }`}
+                  } ${getUrgencyFrameClass(
+                    activeUrgency,
+                    timerEnabled && !isReferencePreview && !fcFeedback,
+                    timerPaused
+                  )}`}
                 >
                   {/* Mặt trước */}
                   <div
@@ -1858,6 +2449,34 @@ export function QuizTakeModal({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savedAttemptsInSession, setSavedAttemptsInSession] = useState<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const questionCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Đồng hồ tổng cả bài (nhân theo số câu & thích ứng theo độ thuộc từ liên quan)
+  const totalQuizSeconds = useMemo(
+    () =>
+      getQuizTakeTotalSeconds({
+        questions,
+        lessons,
+        srsStates,
+        todayStr,
+      }),
+    [questions, lessons, srsStates, todayStr]
+  );
+
+  const [timerEnabled, setTimerEnabled] = useState<boolean>(true);
+  const [timerPaused, setTimerPaused] = useState<boolean>(false);
+  const [secondsLeft, setSecondsLeft] = useState<number>(totalQuizSeconds);
+  const [isTimedOut, setIsTimedOut] = useState<boolean>(false);
+  const [idleSeconds, setIdleSeconds] = useState<number>(0);
+  const handledQuizTimeoutRef = useRef<boolean>(false);
+  const onQuizTimeoutRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    setSecondsLeft(totalQuizSeconds);
+    setIsTimedOut(false);
+    setIdleSeconds(0);
+    handledQuizTimeoutRef.current = false;
+  }, [totalQuizSeconds]);
 
   const effectiveTtsLang = inferDefaultTtsLang(subject, ttsLang);
 
@@ -1873,17 +2492,73 @@ export function QuizTakeModal({
     (correctCount / (questions.length || 1)) * 100
   );
 
+  const quizUrgency = getTimerUrgencyLevel(secondsLeft, totalQuizSeconds);
+
+  useEffect(() => {
+    if (
+      !timerEnabled ||
+      timerPaused ||
+      isEvaluated ||
+      isTimedOut ||
+      submitting ||
+      secondsLeft <= 0
+    ) {
+      return;
+    }
+    const interval = setInterval(() => {
+      setSecondsLeft((prev) => {
+        const next = Math.max(0, prev - 1);
+        if (next >= 1 && next <= 5) {
+          playTimerTickSound(next <= 3);
+        }
+        return next;
+      });
+      setIdleSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [
+    timerEnabled,
+    timerPaused,
+    isEvaluated,
+    isTimedOut,
+    submitting,
+    secondsLeft,
+  ]);
+
   const handleRetake = () => {
     setSelectedAnswers({});
     setIsEvaluated(false);
     setSubmitError(null);
+    setIsTimedOut(false);
+    setTimerPaused(false);
+    setIdleSeconds(0);
+    setSecondsLeft(totalQuizSeconds);
+    handledQuizTimeoutRef.current = false;
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const handleEvaluateAndSubmit = async () => {
-    if (!isAllAnswered || submitting) return;
+  const handleScrollToFirstUnanswered = () => {
+    const firstUnanswered = questions.find(
+      (q) => selectedAnswers[q.id] === undefined
+    );
+    if (firstUnanswered && questionCardRefs.current[firstUnanswered.id]) {
+      questionCardRefs.current[firstUnanswered.id]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }
+    setIdleSeconds(0);
+  };
+
+  const handleEvaluateAndSubmit = async (options?: {
+    allowIncomplete?: boolean;
+    timedOut?: boolean;
+  }) => {
+    const allowIncomplete = Boolean(options?.allowIncomplete);
+    const timedOutSubmission = Boolean(options?.timedOut);
+    if ((!allowIncomplete && !isAllAnswered) || submitting) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -1938,8 +2613,11 @@ export function QuizTakeModal({
       const wrongSummary =
         wrongTerms.length > 0
           ? ` • Cần ôn lại: ${wrongTerms.slice(0, 5).join(', ')}`
-          : ' • Làm đúng toàn bộ!';
-      const studentNote = `Kết quả trắc nghiệm: ${correctCount}/${questions.length} câu đúng (${scorePercentage}%)${wrongSummary}`;
+          : isAllAnswered
+          ? ' • Làm đúng toàn bộ!'
+          : '';
+      const timeoutPrefix = timedOutSubmission ? 'Hết giờ • ' : '';
+      const studentNote = `${timeoutPrefix}Kết quả trắc nghiệm: ${correctCount}/${questions.length} câu đúng (${scorePercentage}%)${wrongSummary}`;
 
       if (!isPreviewMode) {
         await onSubmitQuizResult({
@@ -1968,6 +2646,26 @@ export function QuizTakeModal({
     }
   };
 
+  onQuizTimeoutRef.current = () => {
+    setIsTimedOut(true);
+    playTimerExpiredSound();
+    void handleEvaluateAndSubmit({ allowIncomplete: true, timedOut: true });
+  };
+
+  useEffect(() => {
+    if (
+      !timerEnabled ||
+      timerPaused ||
+      isEvaluated ||
+      secondsLeft !== 0 ||
+      handledQuizTimeoutRef.current
+    ) {
+      return;
+    }
+    handledQuizTimeoutRef.current = true;
+    onQuizTimeoutRef.current();
+  }, [timerEnabled, timerPaused, isEvaluated, secondsLeft]);
+
   return (
     <ModalDialog
       open={true}
@@ -1976,46 +2674,162 @@ export function QuizTakeModal({
       ariaLabel={title}
       className="max-w-3xl"
     >
-      <div className="relative flex flex-col w-full max-h-[90dvh] rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
+      <div
+        className={`relative flex flex-col w-full max-h-[90dvh] rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden ${getUrgencyFrameClass(
+          quizUrgency,
+          timerEnabled && !isEvaluated,
+          timerPaused
+        )}`}
+      >
           {/* Header Modal - Cố định ở đỉnh (Sticky Header) */}
-          <div className="relative shrink-0 flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-5 sm:px-6 py-4 dark:border-slate-800 dark:bg-slate-900/90 z-10">
-            <div className="space-y-0.5 pr-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-brand-700 dark:text-brand-400">
-                  {subject} {unitTitle ? `• ${unitTitle}` : ''}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
-                    isAllAnswered
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                      : 'bg-amber-100/90 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
-                  }`}
-                >
+          <div className="relative shrink-0 border-b border-slate-100 bg-slate-50/90 px-5 sm:px-6 py-4 dark:border-slate-800 dark:bg-slate-900/95 z-10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-0.5 pr-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-brand-700 dark:text-brand-400">
+                    {subject} {unitTitle ? `• ${unitTitle}` : ''}
+                  </span>
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isAllAnswered ? 'bg-emerald-500' : 'bg-amber-500'
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                      isAllAnswered
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                        : 'bg-amber-100/90 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
                     }`}
-                  />
-                  {isAllAnswered
-                    ? `Đã làm đủ ${questions.length}/${questions.length} câu`
-                    : `Đã làm ${answeredCount}/${questions.length} câu`}
-                </span>
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isAllAnswered ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    {isAllAnswered
+                      ? `Đã làm đủ ${questions.length}/${questions.length} câu`
+                      : `Đã làm ${answeredCount}/${questions.length} câu`}
+                  </span>
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-1">
+                  {title} ({questions.length} câu)
+                </h2>
               </div>
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-1">
-                {title} ({questions.length} câu)
-              </h2>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isEvaluated && timerEnabled && !isTimedOut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playCardSelectSound();
+                      setTimerPaused((p) => !p);
+                    }}
+                    title={
+                      timerPaused
+                        ? 'Tiếp tục đồng hồ'
+                        : 'Tạm dừng đồng hồ (khi cần giảng thêm)'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                      timerPaused
+                        ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {timerPaused ? (
+                      <>
+                        <Play className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                        <span className="hidden sm:inline">Tiếp tục</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Tạm dừng</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {!isEvaluated && !isTimedOut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playCardSelectSound();
+                      setTimerEnabled((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          setTimerPaused(false);
+                          setIdleSeconds(0);
+                          if (secondsLeft <= 0) {
+                            setSecondsLeft(totalQuizSeconds);
+                          }
+                        }
+                        return next;
+                      });
+                    }}
+                    title={
+                      timerEnabled
+                        ? 'Tắt hẹn giờ làm bài'
+                        : 'Bật hẹn giờ làm bài'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                      timerEnabled
+                        ? 'border border-brand-300 bg-brand-50 text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300'
+                        : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    {timerEnabled ? (
+                      <>
+                        <Timer className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                        <span className="hidden sm:inline">Hẹn giờ: Bật</span>
+                      </>
+                    ) : (
+                      <>
+                        <TimerOff className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Hẹn giờ: Tắt</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onClose}
+                  disabled={submitting}
+                  aria-label="Đóng bài trắc nghiệm"
+                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800 transition"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={submitting}
-                aria-label="Đóng bài trắc nghiệm"
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800 transition"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+
+            {!isEvaluated && (
+              <FocusCountdownBar
+                secondsLeft={secondsLeft}
+                totalSeconds={totalQuizSeconds}
+                enabled={timerEnabled}
+                paused={timerPaused}
+                hintLabel={`Tổng thời gian (${questions.length} câu, chuẩn 30s/câu theo độ thuộc)`}
+                expiredLabel="Đã hết thời gian làm bài!"
+                compact
+              />
+            )}
+
+            {!isEvaluated &&
+              timerEnabled &&
+              !timerPaused &&
+              !isTimedOut &&
+              !isAllAnswered &&
+              idleSeconds >= QUIZ_INACTIVITY_NUDGE_SECONDS && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3 py-1.5 text-xs font-bold text-amber-900 flex flex-wrap items-center justify-between gap-2 dark:border-amber-800 dark:bg-amber-950/45 dark:text-amber-200">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    Em dừng hơi lâu rồi đó, tập trung chọn đáp án tiếp nhé!
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleScrollToFirstUnanswered}
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700 active:scale-95 transition"
+                  >
+                    Tới câu chưa làm
+                  </button>
+                </div>
+              )}
+
             {/* Thanh tiến độ trực quan mỏng ở mép dưới Header */}
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-200/60 dark:bg-slate-800">
               <div
@@ -2052,7 +2866,9 @@ export function QuizTakeModal({
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
-                      {scorePercentage === 100
+                      {isTimedOut
+                        ? 'Đã hết thời gian làm bài nên hệ thống tự động chốt kết quả theo các câu em đã chọn.'
+                        : scorePercentage === 100
                         ? 'Xuất sắc! Em đã trả lời đúng tất cả các câu hỏi.'
                         : scorePercentage >= 80
                         ? 'Rất tốt! Em đã nắm vững hầu hết kiến thức của bài.'
@@ -2094,6 +2910,9 @@ export function QuizTakeModal({
               return (
                 <div
                   key={q.id}
+                  ref={(el) => {
+                    questionCardRefs.current[q.id] = el;
+                  }}
                   className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/40"
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -2151,13 +2970,14 @@ export function QuizTakeModal({
                         >
                           <button
                             type="button"
-                            disabled={isEvaluated}
-                            onClick={() =>
+                            disabled={isEvaluated || isTimedOut}
+                            onClick={() => {
+                              setIdleSeconds(0);
                               setSelectedAnswers((prev) => ({
                                 ...prev,
                                 [q.id]: oIdx,
-                              }))
-                            }
+                              }));
+                            }}
                             className="flex flex-1 min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left rounded-l-xl focus-visible:z-10"
                           >
                             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -2287,10 +3107,15 @@ export function QuizTakeModal({
                 </div>
                 <button
                   type="button"
-                  disabled={!isAllAnswered || submitting}
-                  onClick={() => void handleEvaluateAndSubmit()}
+                  disabled={(!isAllAnswered && !isTimedOut) || submitting}
+                  onClick={() =>
+                    void handleEvaluateAndSubmit({
+                      allowIncomplete: isTimedOut,
+                      timedOut: isTimedOut,
+                    })
+                  }
                   title={
-                    !isAllAnswered
+                    !isAllAnswered && !isTimedOut
                       ? `Em cần trả lời tất cả ${questions.length} câu trước khi nộp bài (còn ${remainingCount} câu)`
                       : 'Nộp bài, chấm điểm và lưu lại lịch sử làm bài'
                   }
@@ -2299,6 +3124,8 @@ export function QuizTakeModal({
                   <CheckCircle2 className="h-4 w-4" />
                   {submitting
                     ? 'Đang lưu kết quả...'
+                    : isTimedOut
+                    ? 'Nộp bài ngay'
                     : isPreviewMode
                     ? 'Chấm điểm & Xem kết quả'
                     : 'Nộp bài & Chấm điểm'}

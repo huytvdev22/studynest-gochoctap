@@ -195,6 +195,22 @@ dialog::backdrop {
   75% { transform: translateX(4px); }
 }
 
+@keyframes timerPulseScale {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+@keyframes timerWiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-10deg); }
+  75% { transform: rotate(10deg); }
+}
+
+@keyframes timerShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .animate-card-next {
     animation: flashcardSlideInNext 0.28s cubic-bezier(0.16, 1, 0.3, 1);
@@ -210,6 +226,19 @@ dialog::backdrop {
 
   .animate-btn-shake {
     animation: buttonShake 0.24s ease-in-out;
+  }
+
+  .animate-timer-pulse {
+    animation: timerPulseScale 0.85s ease-in-out infinite;
+  }
+
+  .animate-timer-wiggle {
+    animation: timerWiggle 0.9s ease-in-out infinite;
+  }
+
+  .animate-timer-shimmer {
+    background-size: 200% 100%;
+    animation: timerShimmer 1.4s linear infinite;
   }
 }
 
