@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ImageOff,
   Link2,
+  List,
   Lock,
   Music,
   PartyPopper,
@@ -2799,12 +2800,16 @@ export function QuizTakeModal({
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<string, number>
   >({});
+  const [currentQuestionIdx, setCurrentQuestionIdx] = useState<number>(0);
+  const [quizSlideDir, setQuizSlideDir] = useState<'next' | 'prev' | null>(
+    null
+  );
+  const [showAllReview, setShowAllReview] = useState<boolean>(false);
   const [isEvaluated, setIsEvaluated] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savedAttemptsInSession, setSavedAttemptsInSession] = useState<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const questionCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Đồng hồ tổng cả bài (nhân theo số câu & thích ứng theo độ thuộc từ liên quan)
   const questionsKey = useMemo(
@@ -2843,6 +2848,9 @@ export function QuizTakeModal({
     });
     setTotalQuizSeconds(nextTotal);
     setSecondsLeft(nextTotal);
+    setCurrentQuestionIdx(0);
+    setQuizSlideDir(null);
+    setShowAllReview(false);
     setIsTimedOut(false);
     setIdleSeconds(0);
     handledQuizTimeoutRef.current = false;
@@ -2895,6 +2903,24 @@ export function QuizTakeModal({
     secondsLeft,
   ]);
 
+  const safeQuestionIdx = Math.min(
+    currentQuestionIdx,
+    Math.max(0, questions.length - 1)
+  );
+  const activeQuestion = questions[safeQuestionIdx];
+
+  const goToQuestionIdx = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(questions.length - 1, nextIdx));
+    if (clamped === safeQuestionIdx) return;
+    playCardNavigateSound();
+    setQuizSlideDir(clamped > safeQuestionIdx ? 'next' : 'prev');
+    setCurrentQuestionIdx(clamped);
+    setIdleSeconds(0);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleRetake = () => {
     const freshTotal = getQuizTakeTotalSeconds({
       questions,
@@ -2903,6 +2929,9 @@ export function QuizTakeModal({
       todayStr,
     });
     setSelectedAnswers({});
+    setCurrentQuestionIdx(0);
+    setQuizSlideDir(null);
+    setShowAllReview(false);
     setIsEvaluated(false);
     setSubmitError(null);
     setIsTimedOut(false);
@@ -2916,17 +2945,15 @@ export function QuizTakeModal({
     }
   };
 
-  const handleScrollToFirstUnanswered = () => {
-    const firstUnanswered = questions.find(
+  const handleJumpToFirstUnanswered = () => {
+    const firstUnansweredIdx = questions.findIndex(
       (q) => selectedAnswers[q.id] === undefined
     );
-    if (firstUnanswered && questionCardRefs.current[firstUnanswered.id]) {
-      questionCardRefs.current[firstUnanswered.id]?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
+    if (firstUnansweredIdx >= 0) {
+      goToQuestionIdx(firstUnansweredIdx);
+    } else {
+      setIdleSeconds(0);
     }
-    setIdleSeconds(0);
   };
 
   const handleEvaluateAndSubmit = async (options?: {
@@ -3007,7 +3034,13 @@ export function QuizTakeModal({
         setSavedAttemptsInSession((prev) => prev + 1);
       }
 
+      const firstWrongIdx = questions.findIndex(
+        (q) => selectedAnswers[q.id] !== q.correctIndex
+      );
       setIsEvaluated(true);
+      setShowAllReview(false);
+      setQuizSlideDir(null);
+      setCurrentQuestionIdx(firstWrongIdx >= 0 ? firstWrongIdx : 0);
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
       }
@@ -3199,7 +3232,7 @@ export function QuizTakeModal({
                   </span>
                   <button
                     type="button"
-                    onClick={handleScrollToFirstUnanswered}
+                    onClick={handleJumpToFirstUnanswered}
                     className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700 active:scale-95 transition"
                   >
                     Tới câu chưa làm
@@ -3278,141 +3311,127 @@ export function QuizTakeModal({
               </div>
             )}
 
-            {/* Danh sách câu hỏi */}
-            {questions.map((q, qIdx) => {
-              const chosen = selectedAnswers[q.id];
-              const isAnswered = chosen !== undefined;
-              const isCorrect = chosen === q.correctIndex;
+            {/* Dải chọn nhanh số câu hỏi */}
+            {questions.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {questions.map((q, qIdx) => {
+                    const chosen = selectedAnswers[q.id];
+                    const isAnswered = chosen !== undefined;
+                    const isCorrect = chosen === q.correctIndex;
+                    const isCurrent =
+                      (!isEvaluated || !showAllReview) &&
+                      qIdx === safeQuestionIdx;
 
-              return (
-                <div
-                  key={q.id}
-                  ref={(el) => {
-                    questionCardRefs.current[q.id] = el;
-                  }}
-                  className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/40"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                      Câu {qIdx + 1}: {q.question}
-                    </div>
-                    {effectiveTtsLang &&
-                      q.relatedTerm &&
-                      isQuizRelatedTermVisibleInQuestion(
-                        q.question,
-                        q.relatedTerm
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            speakTextWithTts(q.relatedTerm!, effectiveTtsLang, false)
+                    let pillClass =
+                      'border-slate-200 bg-white text-slate-600 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300';
+                    if (isEvaluated) {
+                      pillClass = isCorrect
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+                    } else if (isCurrent) {
+                      pillClass =
+                        'border-brand-600 bg-brand-600 text-white shadow-xs';
+                    } else if (isAnswered) {
+                      pillClass =
+                        'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
+                    }
+
+                    if (isCurrent && isEvaluated) {
+                      pillClass += ' ring-2 ring-brand-500 ring-offset-1 dark:ring-offset-slate-900';
+                    } else if (isCurrent) {
+                      pillClass += ' ring-2 ring-brand-400/50';
+                    }
+
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => {
+                          if (isEvaluated && showAllReview) {
+                            setShowAllReview(false);
                           }
-                          title="Nghe phát âm cụm từ trong câu hỏi"
-                          aria-label={`Nghe phát âm cụm từ trong câu ${qIdx + 1}`}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300 transition"
-                        >
-                          <Volume2 className="h-3.5 w-3.5" />
-                          Nghe
-                        </button>
-                      )}
-                  </div>
+                          goToQuestionIdx(qIdx);
+                        }}
+                        aria-label={`Chuyển tới câu ${qIdx + 1}`}
+                        className={`flex h-7 min-w-[1.75rem] items-center justify-center rounded-lg border px-2 text-xs font-extrabold transition active:scale-95 ${pillClass}`}
+                      >
+                        {qIdx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {q.options.map((opt, oIdx) => {
-                      const isSelected = chosen === oIdx;
-                      const showOptionAudio = shouldShowQuizOptionAudio(
-                        opt,
-                        effectiveTtsLang
-                      );
-                      let optionStyle =
-                        'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
+                {isEvaluated && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReview((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    {showAllReview ? 'Xem từng câu' : 'Xem tất cả câu'}
+                  </button>
+                )}
+              </div>
+            )}
 
-                      if (!isEvaluated && isSelected) {
-                        optionStyle =
-                          'border-brand-600 bg-brand-50 text-brand-950 ring-2 ring-brand-500/40 dark:bg-brand-950/60 dark:text-brand-200';
-                      } else if (isEvaluated) {
-                        if (oIdx === q.correctIndex) {
-                          optionStyle =
-                            'border-emerald-600 bg-emerald-100/90 text-emerald-950 font-extrabold dark:bg-emerald-950/70 dark:text-emerald-200';
-                        } else if (isSelected && oIdx !== q.correctIndex) {
-                          optionStyle =
-                            'border-rose-500 bg-rose-100/80 text-rose-900 line-through dark:bg-rose-950/60 dark:text-rose-200';
-                        }
-                      }
+            {/* Thẻ câu hỏi (Mỗi câu 1 màn hình, hoặc danh sách toàn bộ khi bật Xem tất cả sau chấm) */}
+            {(() => {
+              const renderQuestionCard = (
+                q: QuizQuestion,
+                qIdx: number,
+                animateSlide: boolean
+              ) => {
+                const chosen = selectedAnswers[q.id];
+                const isAnswered = chosen !== undefined;
+                const isCorrect = chosen === q.correctIndex;
+                const slideClass = animateSlide
+                  ? quizSlideDir === 'next'
+                    ? 'animate-card-next'
+                    : quizSlideDir === 'prev'
+                    ? 'animate-card-prev'
+                    : ''
+                  : '';
 
-                      return (
-                        <div
-                          key={oIdx}
-                          className={`flex items-stretch rounded-xl border text-xs sm:text-sm font-semibold transition ${optionStyle}`}
-                        >
-                          <button
-                            type="button"
-                            disabled={isEvaluated || isTimedOut}
-                            onClick={() => {
-                              setIdleSeconds(0);
-                              setSelectedAnswers((prev) => ({
-                                ...prev,
-                                [q.id]: oIdx,
-                              }));
-                            }}
-                            className="flex flex-1 min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left rounded-l-xl focus-visible:z-10"
+                return (
+                  <div
+                    key={animateSlide ? `${q.id}_${qIdx}` : q.id}
+                    className={`rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/40 ${slideClass}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-extrabold text-brand-700 border border-slate-200/80 shadow-2xs dark:bg-slate-900 dark:border-slate-700 dark:text-brand-300">
+                        Câu {qIdx + 1} / {questions.length}
+                      </span>
+
+                      <div className="flex items-center gap-2">
+                        {isEvaluated ? (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              isCorrect
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
+                            }`}
                           >
-                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                              {String.fromCharCode(65 + oIdx)}
-                            </span>
-                            <span className="flex-1 break-words">{opt}</span>
-                          </button>
+                            {isCorrect ? 'Đúng' : 'Chưa đúng'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              isAnswered
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : 'bg-slate-200/80 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {isAnswered ? 'Đã chọn' : 'Chưa chọn'}
+                          </span>
+                        )}
 
-                          {showOptionAudio && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                speakTextWithTts(opt, effectiveTtsLang, false)
-                              }
-                              title={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
-                              aria-label={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
-                              className="shrink-0 inline-flex items-center justify-center rounded-r-xl border-l border-slate-200/80 px-2.5 text-slate-500 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 transition"
-                            >
-                              <Volume2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Giải thích khi đã chấm điểm */}
-                  {isEvaluated && (
-                    <div
-                      className={`rounded-xl p-3 text-xs space-y-2 ${
-                        isCorrect
-                          ? 'bg-emerald-100/70 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
-                          : 'bg-rose-100/70 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 font-extrabold">
-                          {isCorrect ? (
-                            <>
-                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                              Chính xác!
-                            </>
-                          ) : (
-                            <>
-                              <XCircle className="h-4 w-4 text-rose-600" />
-                              {isAnswered
-                                ? `Chưa đúng (Đáp án đúng là ${String.fromCharCode(
-                                    65 + q.correctIndex
-                                  )}: ${q.options[q.correctIndex]})`
-                                : `Chưa chọn đáp án (Đáp án đúng là ${String.fromCharCode(
-                                    65 + q.correctIndex
-                                  )}: ${q.options[q.correctIndex]})`}
-                            </>
-                          )}
-                        </div>
-
-                        {effectiveTtsLang && q.relatedTerm && (
-                          <div className="flex items-center gap-1.5">
+                        {effectiveTtsLang &&
+                          q.relatedTerm &&
+                          isQuizRelatedTermVisibleInQuestion(
+                            q.question,
+                            q.relatedTerm
+                          ) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -3422,38 +3441,174 @@ export function QuizTakeModal({
                                   false
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-brand-800 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-brand-300"
+                              title="Nghe phát âm cụm từ trong câu hỏi"
+                              aria-label={`Nghe phát âm cụm từ trong câu ${qIdx + 1}`}
+                              className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300 transition"
                             >
-                              <Volume2 className="h-3 w-3" />
-                              Nghe từ đúng
+                              <Volume2 className="h-3.5 w-3.5" />
+                              Nghe
                             </button>
+                          )}
+                      </div>
+                    </div>
+
+                    <div className="text-base sm:text-lg font-extrabold leading-relaxed text-slate-900 dark:text-white">
+                      {q.question}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {q.options.map((opt, oIdx) => {
+                        const isSelected = chosen === oIdx;
+                        const showOptionAudio = shouldShowQuizOptionAudio(
+                          opt,
+                          effectiveTtsLang
+                        );
+                        let optionStyle =
+                          'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
+
+                        if (!isEvaluated && isSelected) {
+                          optionStyle =
+                            'border-brand-600 bg-brand-50 text-brand-950 ring-2 ring-brand-500/40 dark:bg-brand-950/60 dark:text-brand-200';
+                        } else if (isEvaluated) {
+                          if (oIdx === q.correctIndex) {
+                            optionStyle =
+                              'border-emerald-600 bg-emerald-100/90 text-emerald-950 font-extrabold dark:bg-emerald-950/70 dark:text-emerald-200';
+                          } else if (isSelected && oIdx !== q.correctIndex) {
+                            optionStyle =
+                              'border-rose-500 bg-rose-100/80 text-rose-900 line-through dark:bg-rose-950/60 dark:text-rose-200';
+                          }
+                        }
+
+                        return (
+                          <div
+                            key={oIdx}
+                            className={`flex items-stretch rounded-xl border text-xs sm:text-sm font-semibold transition ${optionStyle}`}
+                          >
                             <button
                               type="button"
-                              onClick={() =>
-                                speakTextWithTts(
-                                  q.relatedTerm!,
-                                  effectiveTtsLang,
-                                  true
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-slate-200"
+                              disabled={isEvaluated || isTimedOut}
+                              onClick={() => {
+                                playCardSelectSound();
+                                setIdleSeconds(0);
+                                setSelectedAnswers((prev) => ({
+                                  ...prev,
+                                  [q.id]: oIdx,
+                                }));
+                              }}
+                              className="flex flex-1 min-w-0 items-center gap-2.5 px-4 py-3.5 text-left rounded-l-xl focus-visible:z-10"
                             >
-                              <Turtle className="h-3 w-3" />
-                              Đọc chậm
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {String.fromCharCode(65 + oIdx)}
+                              </span>
+                              <span className="flex-1 break-words">{opt}</span>
                             </button>
+
+                            {showOptionAudio && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakTextWithTts(opt, effectiveTtsLang, false)
+                                }
+                                title={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
+                                aria-label={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
+                                className="shrink-0 inline-flex items-center justify-center rounded-r-xl border-l border-slate-200/80 px-3 text-slate-500 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 transition"
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Giải thích khi đã chấm điểm */}
+                    {isEvaluated && (
+                      <div
+                        className={`rounded-xl p-3.5 text-xs space-y-2 ${
+                          isCorrect
+                            ? 'bg-emerald-100/70 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
+                            : 'bg-rose-100/70 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-extrabold">
+                            {isCorrect ? (
+                              <>
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                Chính xác!
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="h-4 w-4 text-rose-600" />
+                                {isAnswered
+                                  ? `Chưa đúng (Đáp án đúng là ${String.fromCharCode(
+                                      65 + q.correctIndex
+                                    )}: ${q.options[q.correctIndex]})`
+                                  : `Chưa chọn đáp án (Đáp án đúng là ${String.fromCharCode(
+                                      65 + q.correctIndex
+                                    )}: ${q.options[q.correctIndex]})`}
+                              </>
+                            )}
+                          </div>
+
+                          {effectiveTtsLang && q.relatedTerm && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakTextWithTts(
+                                    q.relatedTerm!,
+                                    effectiveTtsLang,
+                                    false
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-brand-800 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-brand-300"
+                              >
+                                <Volume2 className="h-3 w-3" />
+                                Nghe từ đúng
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakTextWithTts(
+                                    q.relatedTerm!,
+                                    effectiveTtsLang,
+                                    true
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-slate-700 shadow-2xs hover:bg-white dark:bg-slate-900/80 dark:text-slate-200"
+                              >
+                                <Turtle className="h-3 w-3" />
+                                Đọc chậm
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        {q.explanation && (
+                          <p className="opacity-90">
+                            <strong>Giải thích:</strong> {q.explanation}
+                          </p>
                         )}
                       </div>
-                      {q.explanation && (
-                        <p className="opacity-90">
-                          <strong>Giải thích:</strong> {q.explanation}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    )}
+                  </div>
+                );
+              };
+
+              if (isEvaluated && showAllReview) {
+                return (
+                  <div className="space-y-4">
+                    {questions.map((q, qIdx) =>
+                      renderQuestionCard(q, qIdx, false)
+                    )}
+                  </div>
+                );
+              }
+
+              return activeQuestion
+                ? renderQuestionCard(activeQuestion, safeQuestionIdx, true)
+                : null;
+            })()}
           </div>
 
           {/* Footer Modal - Cố định ở đáy (Sticky/Fixed Footer) */}
@@ -3464,69 +3619,138 @@ export function QuizTakeModal({
               </div>
             )}
             {!isEvaluated ? (
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  disabled={safeQuestionIdx <= 0}
+                  onClick={() => goToQuestionIdx(safeQuestionIdx - 1)}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-100 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Câu trước
+                </button>
+
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400">
                   {isAllAnswered ? (
-                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                      {isPreviewMode
-                        ? `Đã chọn đủ ${questions.length}/${questions.length} câu! Bấm để xem kết quả.`
-                        : `Đã chọn đủ ${questions.length}/${questions.length} câu! Bấm nộp bài để chấm điểm & lưu lần làm này.`}
+                    <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      Đã đủ {questions.length}/{questions.length} câu
                     </span>
                   ) : (
-                    <span>
-                      Đã chọn <strong className="text-slate-900 dark:text-white">{answeredCount}</strong> / {questions.length} câu{' '}
-                      <span className="font-semibold text-amber-600 dark:text-amber-400">
-                        (còn {remainingCount} câu chưa làm)
+                    <>
+                      <span>
+                        Còn{' '}
+                        <strong className="text-amber-600 dark:text-amber-400">
+                          {remainingCount}
+                        </strong>{' '}
+                        câu chưa làm
                       </span>
-                    </span>
+                      {safeQuestionIdx === questions.length - 1 && (
+                        <button
+                          type="button"
+                          onClick={handleJumpToFirstUnanswered}
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                        >
+                          Tới câu chưa làm ({remainingCount})
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
-                <button
-                  type="button"
-                  disabled={(!isAllAnswered && !isTimedOut) || submitting}
-                  onClick={() =>
-                    void handleEvaluateAndSubmit({
-                      allowIncomplete: isTimedOut,
-                      timedOut: isTimedOut,
-                    })
-                  }
-                  title={
-                    !isAllAnswered && !isTimedOut
-                      ? `Em cần trả lời tất cả ${questions.length} câu trước khi nộp bài (còn ${remainingCount} câu)`
-                      : 'Nộp bài, chấm điểm và lưu lại lịch sử làm bài'
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  {submitting
-                    ? 'Đang lưu kết quả...'
-                    : isTimedOut
-                    ? 'Nộp bài ngay'
-                    : isPreviewMode
-                    ? 'Chấm điểm & Xem kết quả'
-                    : 'Nộp bài & Chấm điểm'}
-                </button>
+
+                <div className="flex items-center gap-2">
+                  {safeQuestionIdx < questions.length - 1 && !isTimedOut && (
+                    <button
+                      type="button"
+                      onClick={() => goToQuestionIdx(safeQuestionIdx + 1)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold shadow-sm active:scale-95 transition ${
+                        isAllAnswered
+                          ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          : 'bg-brand-600 text-white hover:bg-brand-700'
+                      }`}
+                    >
+                      <span>Câu tiếp theo</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  )}
+
+                  {(safeQuestionIdx === questions.length - 1 ||
+                    isAllAnswered ||
+                    isTimedOut) && (
+                    <button
+                      type="button"
+                      disabled={(!isAllAnswered && !isTimedOut) || submitting}
+                      onClick={() =>
+                        void handleEvaluateAndSubmit({
+                          allowIncomplete: isTimedOut,
+                          timedOut: isTimedOut,
+                        })
+                      }
+                      title={
+                        !isAllAnswered && !isTimedOut
+                          ? `Em cần trả lời tất cả ${questions.length} câu trước khi nộp bài (còn ${remainingCount} câu)`
+                          : 'Nộp bài, chấm điểm và lưu lại lịch sử làm bài'
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      {submitting
+                        ? 'Đang lưu...'
+                        : isTimedOut
+                        ? 'Nộp bài ngay'
+                        : isPreviewMode
+                        ? 'Chấm điểm & Xem kết quả'
+                        : 'Nộp bài & Chấm điểm'}
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={handleRetake}
-                  disabled={submitting}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 active:scale-95 transition disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <RotateCw className="h-4 w-4" />
-                  Làm lại lần nữa
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Hoàn tất &amp; Đóng
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  {!showAllReview && questions.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={safeQuestionIdx <= 0}
+                        onClick={() => goToQuestionIdx(safeQuestionIdx - 1)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        Câu trước
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeQuestionIdx >= questions.length - 1}
+                        onClick={() => goToQuestionIdx(safeQuestionIdx + 1)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        Câu tiếp
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRetake}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 active:scale-95 transition disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <RotateCw className="h-4 w-4" />
+                    Làm lại lần nữa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-brand-600 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-brand-700 active:scale-95 transition"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Hoàn tất &amp; Đóng
+                  </button>
+                </div>
               </div>
             )}
           </div>
