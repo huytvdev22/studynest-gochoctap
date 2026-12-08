@@ -953,8 +953,9 @@ export function LessonDetailPage() {
             const missingImageCount = eligibleEditKeywords.filter(
               (kw) => !normalizeFlashcardImageUrl(kw.imageUrl)
             ).length;
-            const selectedImageCount =
-              eligibleEditKeywords.length - missingImageCount;
+            const totalSelectedEditImages = editKeywords.filter((kw) =>
+              Boolean(normalizeFlashcardImageUrl(kw.imageUrl))
+            ).length;
             const hasAnyEditSuggestions = eligibleEditKeywords.some((kw) => {
               const list = editImageSuggestions[kw.term.trim().toLowerCase()];
               return Array.isArray(list) && list.length > 0;
@@ -989,35 +990,36 @@ export function LessonDetailPage() {
                   </button>
                 </div>
 
-                {isEnglishEditDeck && eligibleEditKeywords.length > 0 && (
+                {isEnglishEditDeck && (eligibleEditKeywords.length > 0 || totalSelectedEditImages > 0) && (
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
                     <div className="flex items-center gap-2">
                       <ImageIcon className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
                       <span>
-                        Ảnh mặt sau (thẻ 1 từ):{' '}
-                        <strong>
-                          {selectedImageCount}/{eligibleEditKeywords.length}
-                        </strong>{' '}
-                        đã duyệt
+                        Ảnh mặt sau: <strong>{totalSelectedEditImages}</strong> đã duyệt
+                        {eligibleEditKeywords.length > 0
+                          ? ` (tự gợi ý cho ${eligibleEditKeywords.length} thẻ 1 từ)`
+                          : ''}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void loadEditImageSuggestions(
-                            editKeywords,
-                            editTtsLang,
-                            missingImageCount > 0
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
-                      >
-                        <RotateCw className="h-3.5 w-3.5" />
-                        {missingImageCount > 0
-                          ? `Tải gợi ý cho ${missingImageCount} thẻ chưa có ảnh`
-                          : 'Tải lại gợi ý ảnh'}
-                      </button>
+                      {eligibleEditKeywords.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void loadEditImageSuggestions(
+                              editKeywords,
+                              editTtsLang,
+                              missingImageCount > 0
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
+                        >
+                          <RotateCw className="h-3.5 w-3.5" />
+                          {missingImageCount > 0
+                            ? `Tải gợi ý cho ${missingImageCount} thẻ chưa có ảnh`
+                            : 'Tải lại gợi ý ảnh'}
+                        </button>
+                      )}
                       {hasAnyEditSuggestions && missingImageCount > 0 && (
                         <button
                           type="button"
@@ -1047,7 +1049,7 @@ export function LessonDetailPage() {
                           Chọn nhanh ảnh đầu
                         </button>
                       )}
-                      {selectedImageCount > 0 && (
+                      {totalSelectedEditImages > 0 && (
                         <button
                           type="button"
                           onClick={() =>

@@ -9,7 +9,7 @@ export interface FlashcardImageCandidate {
 }
 
 const ENGLISH_SINGLE_WORD_REGEX = /^[A-Za-z]{2,24}$/;
-const ENGLISH_SEARCH_QUERY_REGEX = /^[a-z][a-z\s-]{1,35}$/;
+const MAX_ENGLISH_SEARCH_QUERY_LENGTH = 48;
 
 // Các từ chức năng / đại từ / chào hỏi trừu tượng không phù hợp minh họa bằng ảnh đơn lẻ
 const ENGLISH_IMAGE_STOP_WORDS = new Set<string>([
@@ -167,6 +167,60 @@ export function isSingleEnglishWordEligibleForImage(
 }
 
 /**
+ * Làm sạch chuỗi tiếng Anh dùng để tìm gợi ý ảnh (hỗ trợ cả cụm nhiều từ, gạch nối và bỏ dấu câu).
+ */
+export function sanitizeEnglishImageSearchQuery(rawText?: string | null): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  let cleaned = rawText
+    .replace(/[^A-Za-z\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/^-+|-+$/g, '');
+
+  if (cleaned.length > MAX_ENGLISH_SEARCH_QUERY_LENGTH) {
+    const truncated = cleaned.slice(0, MAX_ENGLISH_SEARCH_QUERY_LENGTH);
+    const lastSpace = truncated.lastIndexOf(' ');
+    cleaned = (lastSpace > 10 ? truncated.slice(0, lastSpace) : truncated).trim();
+  }
+
+  return cleaned.length >= 2 ? cleaned : '';
+}
+
+/**
+ * Trích xuất tối đa `maxKeywords` từ khóa chính từ một cụm từ / mẫu câu tiếng Anh
+ * để tìm ảnh fallback khi cả cụm dài không có kết quả trực tiếp.
+ */
+export function extractFallbackKeywordsFromPhrase(
+  rawText?: string | null,
+  maxKeywords = 2
+): string[] {
+  const cleaned = sanitizeEnglishImageSearchQuery(rawText);
+  if (!cleaned || maxKeywords <= 0) return [];
+
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((t) => t.replace(/^-+|-+$/g, ''))
+    .filter(
+      (t) =>
+        /^[a-z]{2,24}$/.test(t) && !ENGLISH_IMAGE_STOP_WORDS.has(t)
+    );
+
+  const unique = Array.from(new Set(tokens));
+  if (unique.length <= maxKeywords) return unique;
+
+  // Ưu tiên từ nằm gần cuối câu (thường là danh từ/tân ngữ chính) và từ dài hơn
+  return unique
+    .map((word, idx) => ({
+      word,
+      score: idx * 2 + Math.min(word.length, 10) * 0.25,
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxKeywords)
+    .map((item) => item.word);
+}
+
+/**
  * Chuẩn hóa danh sách ứng viên tranh vẽ sư phạm từ ARASAAC Pictograms API.
  */
 export function parseArasaacPictogramsResponse(
@@ -302,15 +356,58 @@ async function fetchJsonWithTimeout(
   }
 }
 
+async function fetchDirectCandidatesForQuery(
+  normalizedQuery: string
+): Promise<FlashcardImageCandidate[]> {
+  const encodedWord = encodeURIComponent(normalizedQuery);
+  const wikiSlug = encodeURIComponent(normalizedQuery.replace(/\s+/g, '_'));
+
+  const [arasaacResult, wikiResult] = await Promise.allSettled([
+    fetchJsonWithTimeout(
+      `https://api.arasaac.org/v1/pictograms/en/bestsearch/${encodedWord}`
+    ),
+    fetchJsonWithTimeout(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${wikiSlug}`
+    ),
+  ]);
+
+  const arasaacCandidates =
+    arasaacResult.status === 'fulfilled'
+      ? parseArasaacPictogramsResponse(arasaacResult.value, normalizedQuery, 5)
+      : [];
+
+  const wikiCandidate =
+    wikiResult.status === 'fulfilled'
+      ? parseWikipediaSummaryResponse(wikiResult.value, normalizedQuery)
+      : null;
+
+  const merged: FlashcardImageCandidate[] = [];
+  const seenUrls = new Set<string>();
+
+  for (const item of arasaacCandidates) {
+    if (!seenUrls.has(item.url)) {
+      seenUrls.add(item.url);
+      merged.push(item);
+    }
+  }
+
+  if (wikiCandidate && !seenUrls.has(wikiCandidate.url)) {
+    seenUrls.add(wikiCandidate.url);
+    merged.push(wikiCandidate);
+  }
+
+  return merged;
+}
+
 /**
  * Gọi song song ARASAAC + Wikipedia để lấy tối đa 5 tranh vẽ + 1 ảnh thật cho 1 từ/cụm tìm kiếm tiếng Anh.
- * Kết quả được cache trong RAM phiên làm việc để tránh gọi lặp.
+ * Nếu cụm nhiều từ không có kết quả trực tiếp, tự động tách 1-2 từ khóa chính để gợi ý.
  */
 export async function fetchEnglishWordImageSuggestions(
   rawWord: string
 ): Promise<FlashcardImageCandidate[]> {
-  const normalizedQuery = (rawWord || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!normalizedQuery || !ENGLISH_SEARCH_QUERY_REGEX.test(normalizedQuery)) {
+  const normalizedQuery = sanitizeEnglishImageSearchQuery(rawWord);
+  if (!normalizedQuery) {
     return [];
   }
 
@@ -325,41 +422,31 @@ export async function fetchEnglishWordImageSuggestions(
   }
 
   const task = (async () => {
-    const encodedWord = encodeURIComponent(normalizedQuery);
-    const wikiSlug = encodeURIComponent(normalizedQuery.replace(/\s+/g, '_'));
+    let merged = await fetchDirectCandidatesForQuery(normalizedQuery);
 
-    const [arasaacResult, wikiResult] = await Promise.allSettled([
-      fetchJsonWithTimeout(
-        `https://api.arasaac.org/v1/pictograms/en/bestsearch/${encodedWord}`
-      ),
-      fetchJsonWithTimeout(
-        `https://en.wikipedia.org/api/rest_v1/page/summary/${wikiSlug}`
-      ),
-    ]);
-
-    const arasaacCandidates =
-      arasaacResult.status === 'fulfilled'
-        ? parseArasaacPictogramsResponse(arasaacResult.value, normalizedQuery, 5)
-        : [];
-
-    const wikiCandidate =
-      wikiResult.status === 'fulfilled'
-        ? parseWikipediaSummaryResponse(wikiResult.value, normalizedQuery)
-        : null;
-
-    const merged: FlashcardImageCandidate[] = [];
-    const seenUrls = new Set<string>();
-
-    for (const item of arasaacCandidates) {
-      if (!seenUrls.has(item.url)) {
-        seenUrls.add(item.url);
-        merged.push(item);
+    if (merged.length === 0 && normalizedQuery.includes(' ')) {
+      const fallbackKeywords = extractFallbackKeywordsFromPhrase(
+        normalizedQuery,
+        2
+      );
+      if (fallbackKeywords.length > 0) {
+        const keywordLists = await Promise.all(
+          fallbackKeywords.map((kw) => fetchDirectCandidatesForQuery(kw))
+        );
+        const seenUrls = new Set<string>();
+        const fallbackMerged: FlashcardImageCandidate[] = [];
+        for (const list of keywordLists) {
+          for (const item of list) {
+            if (!seenUrls.has(item.url)) {
+              seenUrls.add(item.url);
+              fallbackMerged.push(item);
+            }
+            if (fallbackMerged.length >= 6) break;
+          }
+          if (fallbackMerged.length >= 6) break;
+        }
+        merged = fallbackMerged;
       }
-    }
-
-    if (wikiCandidate && !seenUrls.has(wikiCandidate.url)) {
-      seenUrls.add(wikiCandidate.url);
-      merged.push(wikiCandidate);
     }
 
     SUGGESTION_CACHE.set(normalizedQuery, merged);
@@ -384,8 +471,8 @@ export async function fetchImageSuggestionsForTerms(
   const uniqueTerms = Array.from(
     new Set(
       words
-        .map((w) => w.trim().toLowerCase())
-        .filter((w) => ENGLISH_SEARCH_QUERY_REGEX.test(w))
+        .map((w) => sanitizeEnglishImageSearchQuery(w))
+        .filter((w) => w.length >= 2)
     )
   );
 

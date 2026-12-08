@@ -2312,7 +2312,7 @@ export function LessonsPage() {
                 const eligibleKeywords = keywords.filter((kw) =>
                   isSingleEnglishWordEligibleForImage(kw, ttsLang)
                 );
-                const selectedImageCount = eligibleKeywords.filter((kw) =>
+                const totalSelectedImages = keywords.filter((kw) =>
                   Boolean(normalizeFlashcardImageUrl(kw.imageUrl))
                 ).length;
                 const hasAnySuggestions = eligibleKeywords.some((kw) => {
@@ -2336,33 +2336,34 @@ export function LessonsPage() {
                       </button>
                     </div>
 
-                    {isEnglishDeck && eligibleKeywords.length > 0 && (
+                    {isEnglishDeck && (eligibleKeywords.length > 0 || totalSelectedImages > 0) && (
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
                         <div className="flex items-center gap-2">
                           <ImageIcon className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
                           <span>
-                            Ảnh mặt sau (thẻ 1 từ):{' '}
-                            <strong>
-                              {selectedImageCount}/{eligibleKeywords.length}
-                            </strong>{' '}
-                            đã chọn
+                            Ảnh mặt sau: <strong>{totalSelectedImages}</strong> đã chọn
+                            {eligibleKeywords.length > 0
+                              ? ` (tự gợi ý cho ${eligibleKeywords.length} thẻ 1 từ)`
+                              : ''}
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void loadSuggestionsForKeywords(
-                                keywords,
-                                ttsLang,
-                                false
-                              )
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
-                          >
-                            <RotateCw className="h-3.5 w-3.5" />
-                            Tải gợi ý ảnh
-                          </button>
+                          {eligibleKeywords.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void loadSuggestionsForKeywords(
+                                  keywords,
+                                  ttsLang,
+                                  false
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
+                            >
+                              <RotateCw className="h-3.5 w-3.5" />
+                              Tải gợi ý ảnh
+                            </button>
+                          )}
                           {hasAnySuggestions && (
                             <button
                               type="button"
@@ -2392,7 +2393,7 @@ export function LessonsPage() {
                               Chọn nhanh ảnh đầu
                             </button>
                           )}
-                          {selectedImageCount > 0 && (
+                          {totalSelectedImages > 0 && (
                             <button
                               type="button"
                               onClick={() =>

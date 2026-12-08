@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   normalizeFlashcardImageUrl,
+  sanitizeEnglishImageSearchQuery,
   type FlashcardImageCandidate,
 } from '@/lib/flashcardImageSuggestions';
 
@@ -43,55 +44,10 @@ export function FlashcardImagePicker({
 
   const normalizedSelected = normalizeFlashcardImageUrl(selectedImageUrl);
   const trimmedTerm = term.trim();
+  const canSuggestManually =
+    Boolean(normalizedSelected) || (isEnglishDeck && trimmedTerm.length > 0);
 
-  if (!eligible) {
-    if (normalizedSelected) {
-      return (
-        <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            {!brokenPreviewUrls[normalizedSelected] && (
-              <div className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 overflow-hidden">
-                <img
-                  src={normalizedSelected}
-                  alt={trimmedTerm || 'Ảnh minh họa'}
-                  referrerPolicy="no-referrer"
-                  onError={() =>
-                    setBrokenPreviewUrls((prev) => ({
-                      ...prev,
-                      [normalizedSelected]: true,
-                    }))
-                  }
-                  className="h-full w-full object-contain"
-                />
-              </div>
-            )}
-            <span className="text-slate-600 dark:text-slate-300 font-semibold">
-              Thẻ này đang gắn sẵn 1 ảnh minh họa mặt sau.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onSelectImage('')}
-            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-          >
-            <X className="h-3.5 w-3.5" />
-            Bỏ ảnh
-          </button>
-        </div>
-      );
-    }
-
-    if (isEnglishDeck && trimmedTerm.length > 0) {
-      return (
-        <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-          <ImageOff className="h-3.5 w-3.5 shrink-0" />
-          <span>
-            Bỏ qua gợi ý ảnh (chỉ áp dụng cho thẻ tiếng Anh 1 từ đơn).
-          </span>
-        </div>
-      );
-    }
-
+  if (!canSuggestManually) {
     return null;
   }
 
@@ -118,12 +74,13 @@ export function FlashcardImagePicker({
       return;
     }
 
-    if (!/^[A-Za-z][A-Za-z\s-]{1,35}$/.test(trimmedCustom)) {
-      setInputError('Chỉ nhập 1-2 từ tiếng Anh (chữ cái Latin) hoặc dán URL ảnh.');
+    const sanitizedQuery = sanitizeEnglishImageSearchQuery(trimmedCustom);
+    if (!sanitizedQuery) {
+      setInputError('Chỉ nhập từ/cụm tiếng Anh (chữ cái Latin) hoặc dán URL ảnh.');
       return;
     }
 
-    await onRequestSuggestions(trimmedCustom.toLowerCase());
+    await onRequestSuggestions(sanitizedQuery);
     setSearchOpen(false);
   };
 
@@ -145,6 +102,10 @@ export function FlashcardImagePicker({
             <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
               <Check className="h-3 w-3" />
               Đã chọn ảnh
+            </span>
+          ) : !eligible ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              Bỏ qua tự động (bấm Gợi ý ảnh nếu muốn gắn)
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">

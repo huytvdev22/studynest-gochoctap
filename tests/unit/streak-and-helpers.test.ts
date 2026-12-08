@@ -86,10 +86,12 @@ import {
   getTimerUrgencyLevel,
 } from '@/lib/studyTimer';
 import {
+  extractFallbackKeywordsFromPhrase,
   isSingleEnglishWordEligibleForImage,
   normalizeFlashcardImageUrl,
   parseArasaacPictogramsResponse,
   parseWikipediaSummaryResponse,
+  sanitizeEnglishImageSearchQuery,
 } from '@/lib/flashcardImageSuggestions';
 import { Timestamp } from 'firebase/firestore';
 import type {
@@ -1913,6 +1915,30 @@ describe('Flashcard Image Suggestions & Eligibility', () => {
     expect(
       parseWikipediaSummaryResponse({ type: 'standard', title: 'NoImg' }, 'noimg')
     ).toBeNull();
+  });
+
+  it('làm sạch cụm từ tiếng Anh và trích từ khóa chính cho thẻ nhiều từ', () => {
+    expect(sanitizeEnglishImageSearchQuery('  Pencil case! ')).toBe(
+      'pencil case'
+    );
+    expect(sanitizeEnglishImageSearchQuery('T-shirt')).toBe('t-shirt');
+    expect(sanitizeEnglishImageSearchQuery('What is it?')).toBe('what is it');
+    expect(sanitizeEnglishImageSearchQuery('a')).toBe('');
+    expect(sanitizeEnglishImageSearchQuery('123!')).toBe('');
+
+    expect(extractFallbackKeywordsFromPhrase('I can play soccer.')).toEqual([
+      'play',
+      'soccer',
+    ]);
+    expect(extractFallbackKeywordsFromPhrase('Fly a kite!')).toEqual([
+      'fly',
+      'kite',
+    ]);
+    expect(extractFallbackKeywordsFromPhrase('Fly a big red kite!')).toEqual([
+      'kite',
+      'red',
+    ]);
+    expect(extractFallbackKeywordsFromPhrase('What is it?')).toEqual([]);
   });
 });
 
