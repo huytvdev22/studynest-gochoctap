@@ -3141,6 +3141,39 @@ export function QuizTakeModal({
     onQuizTimeoutRef.current();
   }, [timerEnabled, timerPaused, isEvaluated, secondsLeft]);
 
+  const quizTimerPercent =
+    totalQuizSeconds > 0
+      ? Math.max(0, Math.min(100, (secondsLeft / totalQuizSeconds) * 100))
+      : 0;
+
+  const quizTimerPillClass = timerPaused
+    ? 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+    : quizUrgency === 'expired'
+    ? 'border-rose-400 bg-rose-600 text-white animate-btn-shake'
+    : quizUrgency === 'critical'
+    ? 'border-rose-400 bg-rose-600 text-white animate-timer-pulse shadow-xs'
+    : quizUrgency === 'warning'
+    ? 'border-amber-300 bg-amber-500 text-white'
+    : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300';
+
+  const quizHeaderBarClass =
+    !isEvaluated && timerEnabled
+      ? timerPaused
+        ? 'bg-slate-400'
+        : quizUrgency === 'expired'
+        ? 'bg-rose-600'
+        : quizUrgency === 'critical'
+        ? 'bg-gradient-to-r from-rose-500 via-orange-400 to-rose-600 animate-timer-shimmer'
+        : quizUrgency === 'warning'
+        ? 'bg-amber-500'
+        : 'bg-emerald-500'
+      : 'bg-brand-500';
+
+  const quizHeaderBarWidth =
+    !isEvaluated && timerEnabled
+      ? `${quizTimerPercent}%`
+      : `${Math.round((answeredCount / (questions.length || 1)) * 100)}%`;
+
   return (
     <ModalDialog
       open={true}
@@ -3151,25 +3184,30 @@ export function QuizTakeModal({
     >
       <div
         data-prevent-pull-to-refresh="true"
-        className={`relative flex flex-col w-full max-h-[90dvh] overscroll-contain rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden ${getUrgencyFrameClass(
+        className={`relative flex flex-col w-full max-h-[94dvh] overscroll-contain rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden ${getUrgencyFrameClass(
           quizUrgency,
           timerEnabled && !isEvaluated,
           timerPaused
         )}`}
       >
-          {/* Header Modal - Cố định ở đỉnh (Sticky Header) */}
-          <div className="relative shrink-0 border-b border-slate-100 bg-slate-50/90 px-5 sm:px-6 py-4 dark:border-slate-800 dark:bg-slate-900/95 z-10 space-y-2.5">
+          {/* Header Modal - Siêu gọn 1 dòng kết hợp đồng hồ inline */}
+          <div className="relative shrink-0 border-b border-slate-100 bg-slate-50/90 px-4 sm:px-5 py-2.5 sm:py-3 dark:border-slate-800 dark:bg-slate-900/95 z-10 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="space-y-0.5 pr-2 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-brand-700 dark:text-brand-400">
-                    {subject} {unitTitle ? `• ${unitTitle}` : ''}
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+                  {title}
+                </h2>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <span className="font-bold uppercase tracking-wide text-brand-700 dark:text-brand-400 truncate">
+                    {subject}
+                    {unitTitle ? ` • ${unitTitle}` : ''}
                   </span>
+                  <span aria-hidden="true">•</span>
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+                    className={`inline-flex items-center gap-1 font-bold ${
                       isAllAnswered
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                        : 'bg-amber-100/90 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
                     <span
@@ -3178,15 +3216,45 @@ export function QuizTakeModal({
                       }`}
                     />
                     {isAllAnswered
-                      ? `Đã làm đủ ${questions.length}/${questions.length} câu`
+                      ? `Đã làm đủ ${questions.length}/${questions.length}`
                       : `Đã làm ${answeredCount}/${questions.length} câu`}
                   </span>
                 </div>
-                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-1">
-                  {title} ({questions.length} câu)
-                </h2>
               </div>
+
               <div className="flex items-center gap-1.5 shrink-0">
+                {!isEvaluated && timerEnabled && (
+                  <div
+                    title={`Tổng thời gian (${questions.length} câu, chuẩn 30s/câu theo độ thuộc)`}
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-black tabular-nums transition-colors ${quizTimerPillClass}`}
+                  >
+                    {quizUrgency === 'expired' && !timerPaused ? (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Timer
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          !timerPaused &&
+                          (quizUrgency === 'warning' ||
+                            quizUrgency === 'critical')
+                            ? 'animate-timer-wiggle'
+                            : ''
+                        }`}
+                      />
+                    )}
+                    <span>{formatCountdownLabel(secondsLeft)}</span>
+                    {timerPaused && (
+                      <span className="hidden sm:inline text-[10px] font-bold opacity-80">
+                        (Tạm dừng)
+                      </span>
+                    )}
+                    {isTimedOut && !timerPaused && (
+                      <span className="hidden sm:inline text-[10px] font-bold">
+                        (Hết giờ)
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {!isEvaluated && timerEnabled && !isTimedOut && (
                   <button
                     type="button"
@@ -3194,27 +3262,26 @@ export function QuizTakeModal({
                       playCardSelectSound();
                       setTimerPaused((p) => !p);
                     }}
+                    aria-label={
+                      timerPaused
+                        ? 'Tiếp tục đồng hồ'
+                        : 'Tạm dừng đồng hồ'
+                    }
                     title={
                       timerPaused
                         ? 'Tiếp tục đồng hồ'
                         : 'Tạm dừng đồng hồ (khi cần giảng thêm)'
                     }
-                    className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                    className={`inline-flex items-center justify-center rounded-xl border p-1.5 transition active:scale-95 ${
                       timerPaused
-                        ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
                     }`}
                   >
                     {timerPaused ? (
-                      <>
-                        <Play className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                        <span className="hidden sm:inline">Tiếp tục</span>
-                      </>
+                      <Play className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
                     ) : (
-                      <>
-                        <Pause className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Tạm dừng</span>
-                      </>
+                      <Pause className="h-3.5 w-3.5" />
                     )}
                   </button>
                 )}
@@ -3236,26 +3303,28 @@ export function QuizTakeModal({
                         return next;
                       });
                     }}
+                    aria-label={
+                      timerEnabled
+                        ? 'Tắt hẹn giờ làm bài'
+                        : 'Bật hẹn giờ làm bài'
+                    }
                     title={
                       timerEnabled
                         ? 'Tắt hẹn giờ làm bài'
                         : 'Bật hẹn giờ làm bài'
                     }
-                    className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-bold transition active:scale-95 ${
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-bold transition active:scale-95 ${
                       timerEnabled
-                        ? 'border border-brand-300 bg-brand-50 text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300'
-                        : 'border border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
+                        ? 'border-brand-300 bg-brand-50 text-brand-700 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/60 dark:text-brand-300'
+                        : 'border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-400'
                     }`}
                   >
                     {timerEnabled ? (
-                      <>
-                        <Timer className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
-                        <span className="hidden sm:inline">Hẹn giờ: Bật</span>
-                      </>
+                      <Timer className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
                     ) : (
                       <>
                         <TimerOff className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Hẹn giờ: Tắt</span>
+                        <span className="hidden sm:inline">Đã tắt giờ</span>
                       </>
                     )}
                   </button>
@@ -3272,18 +3341,6 @@ export function QuizTakeModal({
                 </button>
               </div>
             </div>
-
-            {!isEvaluated && (
-              <FocusCountdownBar
-                secondsLeft={secondsLeft}
-                totalSeconds={totalQuizSeconds}
-                enabled={timerEnabled}
-                paused={timerPaused}
-                hintLabel={`Tổng thời gian (${questions.length} câu, chuẩn 30s/câu theo độ thuộc)`}
-                expiredLabel="Đã hết thời gian làm bài!"
-                compact
-              />
-            )}
 
             {!isEvaluated &&
               timerEnabled &&
@@ -3307,7 +3364,7 @@ export function QuizTakeModal({
               )}
 
             {confirmExitOpen && hasInProgressAnswers && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 dark:border-amber-800 dark:bg-amber-950/55 dark:text-amber-200">
+              <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-1.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 dark:border-amber-800 dark:bg-amber-950/55 dark:text-amber-200">
                 <span className="inline-flex items-center gap-1.5 font-bold">
                   <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                   Em đang làm dở {answeredCount}/{questions.length} câu. Thoát bây giờ sẽ mất các đáp án đã chọn.
@@ -3331,27 +3388,92 @@ export function QuizTakeModal({
               </div>
             )}
 
-            {/* Thanh tiến độ trực quan mỏng ở mép dưới Header */}
-            <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-200/60 dark:bg-slate-800">
+            {/* Thanh tiến độ thời gian / số câu mỏng ở mép dưới Header */}
+            <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-200/70 dark:bg-slate-800">
               <div
-                className="h-full bg-brand-500 transition-all duration-300 ease-out"
-                style={{
-                  width: `${Math.round((answeredCount / (questions.length || 1)) * 100)}%`,
-                }}
+                className={`h-full transition-[width,background-color] duration-500 linear ${quizHeaderBarClass}`}
+                style={{ width: quizHeaderBarWidth }}
               />
             </div>
           </div>
+
+          {/* Thanh chọn nhanh số câu hỏi cố định gọn ngay dưới Header */}
+          {questions.length > 1 && (
+            <div className="shrink-0 border-b border-slate-100 bg-slate-50/50 px-4 sm:px-5 py-2 dark:border-slate-800/80 dark:bg-slate-900/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {questions.map((q, qIdx) => {
+                    const chosen = selectedAnswers[q.id];
+                    const isAnswered = chosen !== undefined;
+                    const isCorrect = chosen === q.correctIndex;
+                    const isCurrent =
+                      (!isEvaluated || !showAllReview) &&
+                      qIdx === safeQuestionIdx;
+
+                    let pillClass =
+                      'border-slate-200 bg-white text-slate-600 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300';
+                    if (isEvaluated) {
+                      pillClass = isCorrect
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
+                    } else if (isCurrent) {
+                      pillClass =
+                        'border-brand-600 bg-brand-600 text-white shadow-xs';
+                    } else if (isAnswered) {
+                      pillClass =
+                        'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
+                    }
+
+                    if (isCurrent && isEvaluated) {
+                      pillClass +=
+                        ' ring-2 ring-brand-500 ring-offset-1 dark:ring-offset-slate-900';
+                    } else if (isCurrent) {
+                      pillClass += ' ring-2 ring-brand-400/50';
+                    }
+
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => {
+                          if (isEvaluated && showAllReview) {
+                            setShowAllReview(false);
+                          }
+                          goToQuestionIdx(qIdx);
+                        }}
+                        aria-label={`Chuyển tới câu ${qIdx + 1}`}
+                        className={`flex h-6 min-w-[1.6rem] items-center justify-center rounded-md border px-1.5 text-[11px] font-extrabold transition active:scale-95 ${pillClass}`}
+                      >
+                        {qIdx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {isEvaluated && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReview((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <List className="h-3 w-3" />
+                    {showAllReview ? 'Xem từng câu' : 'Xem tất cả câu'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Vùng cuộn nội dung câu hỏi */}
           <div
             ref={scrollContainerRef}
             data-prevent-pull-to-refresh="true"
-            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 space-y-5"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-3 sm:py-3.5 space-y-3"
           >
             {/* Banner kết quả khi đã nộp & chấm điểm */}
             {isEvaluated && (
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5 shadow-xs dark:border-emerald-900/60 dark:bg-emerald-950/40">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 sm:p-4 shadow-xs dark:border-emerald-900/60 dark:bg-emerald-950/40">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="space-y-1">
                     <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
@@ -3361,9 +3483,9 @@ export function QuizTakeModal({
                         ? 'Kết quả ôn luyện thêm (Bài đã được duyệt sao)'
                         : `Đã ghi nhận bài nộp Lần ${existingAttemptsCount + savedAttemptsInSession}`}
                     </div>
-                    <div className="text-2xl font-black text-slate-900 dark:text-white">
+                    <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
                       {correctCount} / {questions.length} câu đúng{' '}
-                      <span className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                      <span className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400">
                         ({scorePercentage}%)
                       </span>
                     </div>
@@ -3403,70 +3525,6 @@ export function QuizTakeModal({
               </div>
             )}
 
-            {/* Dải chọn nhanh số câu hỏi */}
-            {questions.length > 1 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/40">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {questions.map((q, qIdx) => {
-                    const chosen = selectedAnswers[q.id];
-                    const isAnswered = chosen !== undefined;
-                    const isCorrect = chosen === q.correctIndex;
-                    const isCurrent =
-                      (!isEvaluated || !showAllReview) &&
-                      qIdx === safeQuestionIdx;
-
-                    let pillClass =
-                      'border-slate-200 bg-white text-slate-600 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300';
-                    if (isEvaluated) {
-                      pillClass = isCorrect
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                        : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300';
-                    } else if (isCurrent) {
-                      pillClass =
-                        'border-brand-600 bg-brand-600 text-white shadow-xs';
-                    } else if (isAnswered) {
-                      pillClass =
-                        'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
-                    }
-
-                    if (isCurrent && isEvaluated) {
-                      pillClass += ' ring-2 ring-brand-500 ring-offset-1 dark:ring-offset-slate-900';
-                    } else if (isCurrent) {
-                      pillClass += ' ring-2 ring-brand-400/50';
-                    }
-
-                    return (
-                      <button
-                        key={q.id}
-                        type="button"
-                        onClick={() => {
-                          if (isEvaluated && showAllReview) {
-                            setShowAllReview(false);
-                          }
-                          goToQuestionIdx(qIdx);
-                        }}
-                        aria-label={`Chuyển tới câu ${qIdx + 1}`}
-                        className={`flex h-7 min-w-[1.75rem] items-center justify-center rounded-lg border px-2 text-xs font-extrabold transition active:scale-95 ${pillClass}`}
-                      >
-                        {qIdx + 1}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {isEvaluated && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllReview((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                  >
-                    <List className="h-3.5 w-3.5" />
-                    {showAllReview ? 'Xem từng câu' : 'Xem tất cả câu'}
-                  </button>
-                )}
-              </div>
-            )}
-
             {/* Thẻ câu hỏi (Mỗi câu 1 màn hình, hoặc danh sách toàn bộ khi bật Xem tất cả sau chấm) */}
             {(() => {
               const renderQuestionCard = (
@@ -3488,10 +3546,10 @@ export function QuizTakeModal({
                 return (
                   <div
                     key={animateSlide ? `${q.id}_${qIdx}` : q.id}
-                    className={`rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/40 ${slideClass}`}
+                    className={`rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 sm:p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/40 ${slideClass}`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-extrabold text-brand-700 border border-slate-200/80 shadow-2xs dark:bg-slate-900 dark:border-slate-700 dark:text-brand-300">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-0.5 text-xs font-extrabold text-brand-700 border border-slate-200/80 shadow-2xs dark:bg-slate-900 dark:border-slate-700 dark:text-brand-300">
                         Câu {qIdx + 1} / {questions.length}
                       </span>
 
@@ -3544,11 +3602,11 @@ export function QuizTakeModal({
                       </div>
                     </div>
 
-                    <div className="text-base sm:text-lg font-extrabold leading-relaxed text-slate-900 dark:text-white">
+                    <div className="text-sm sm:text-base font-extrabold leading-snug text-slate-900 dark:text-white">
                       {q.question}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2">
                       {q.options.map((opt, oIdx) => {
                         const isSelected = chosen === oIdx;
                         const showOptionAudio = shouldShowQuizOptionAudio(
@@ -3588,7 +3646,7 @@ export function QuizTakeModal({
                                   [q.id]: oIdx,
                                 }));
                               }}
-                              className="flex flex-1 min-w-0 items-center gap-2.5 px-4 py-3.5 text-left rounded-l-xl focus-visible:z-10"
+                              className="flex flex-1 min-w-0 items-center gap-2 px-3 py-2.5 text-left rounded-l-xl focus-visible:z-10 leading-snug"
                             >
                               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                                 {String.fromCharCode(65 + oIdx)}
@@ -3604,7 +3662,7 @@ export function QuizTakeModal({
                                 }
                                 title={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
                                 aria-label={`Nghe phát âm đáp án ${String.fromCharCode(65 + oIdx)}`}
-                                className="shrink-0 inline-flex items-center justify-center rounded-r-xl border-l border-slate-200/80 px-3 text-slate-500 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 transition"
+                                className="shrink-0 inline-flex items-center justify-center rounded-r-xl border-l border-slate-200/80 px-2.5 text-slate-500 hover:bg-brand-50 hover:text-brand-700 dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-brand-950/50 dark:hover:text-brand-300 transition"
                               >
                                 <Volume2 className="h-3.5 w-3.5" />
                               </button>
@@ -3617,7 +3675,7 @@ export function QuizTakeModal({
                     {/* Giải thích khi đã chấm điểm */}
                     {isEvaluated && (
                       <div
-                        className={`rounded-xl p-3.5 text-xs space-y-2 ${
+                        className={`rounded-xl p-3 text-xs space-y-1.5 ${
                           isCorrect
                             ? 'bg-emerald-100/70 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
                             : 'bg-rose-100/70 text-rose-900 dark:bg-rose-950/50 dark:text-rose-200'
@@ -3705,7 +3763,7 @@ export function QuizTakeModal({
           </div>
 
           {/* Footer Modal - Cố định ở đáy (Sticky/Fixed Footer) */}
-          <div className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-5 sm:px-6 py-3.5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 z-10 space-y-2">
+          <div className="shrink-0 border-t border-slate-200 bg-slate-50/90 px-4 sm:px-5 py-2.5 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/90 z-10 space-y-1.5">
             {submitError && (
               <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
                 {submitError}
