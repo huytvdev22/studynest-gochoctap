@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -13,10 +13,12 @@ import {
   Eye,
   EyeOff,
   FileEdit,
+  Image as ImageIcon,
   Layers,
   Lock,
   Pencil,
   Plus,
+  RotateCw,
   Save,
   Sparkles,
   Target,
@@ -66,6 +68,14 @@ import {
   FlashcardStudyModal,
   SrsStatusBadge,
 } from '@/components/study/InteractiveStudyModals';
+import { FlashcardImagePicker } from '@/components/study/FlashcardImagePicker';
+import {
+  fetchEnglishWordImageSuggestions,
+  fetchImageSuggestionsForTerms,
+  isSingleEnglishWordEligibleForImage,
+  normalizeFlashcardImageUrl,
+  type FlashcardImageCandidate,
+} from '@/lib/flashcardImageSuggestions';
 
 export function LessonDetailPage() {
   const { lessonId = '' } = useParams<{ lessonId: string }>();
@@ -114,6 +124,24 @@ export function LessonDetailPage() {
   const [aiPastedJson, setAiPastedJson] = useState<string>('');
   const [copiedAiPrompt, setCopiedAiPrompt] = useState<boolean>(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [editImageSuggestions, setEditImageSuggestions] = useState<
+    Record<string, FlashcardImageCandidate[]>
+  >({});
+  const [editImageLoading, setEditImageLoading] = useState<
+    Record<string, boolean>
+  >({});
+  const [editImageFetched, setEditImageFetched] = useState<
+    Record<string, boolean>
+  >({});
+  const [brokenDetailImageUrls, setBrokenDetailImageUrls] = useState<
+    Record<string, boolean>
+  >({});
+  const [lightboxCard, setLightboxCard] = useState<{
+    term: string;
+    meaning: string;
+    imageUrl: string;
+  } | null>(null);
+  const editKeywordsSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Xác nhận xóa bài học
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
@@ -135,6 +163,9 @@ export function LessonDetailPage() {
     setEditSubjectMode('select');
     setEditUnitMode('select');
     setEditError(null);
+    setEditImageSuggestions({});
+    setEditImageLoading({});
+    setEditImageFetched({});
   }, []);
 
   const loadDetail = useCallback(async () => {
@@ -303,14 +334,18 @@ export function LessonDetailPage() {
     }
 
     const cleanedKeywords: LessonKeyword[] = editKeywords
-      .map((k) => ({
-        term: k.term.trim(),
-        pronunciation: (k.pronunciation || '').trim(),
-        meaning: k.meaning.trim(),
-        example: k.example.trim(),
-        cardType: k.cardType || 'vocab',
-        ttsLang: editTtsLang,
-      }))
+      .map((k) => {
+        const cleanImageUrl = normalizeFlashcardImageUrl(k.imageUrl);
+        return {
+          term: k.term.trim(),
+          pronunciation: (k.pronunciation || '').trim(),
+          meaning: k.meaning.trim(),
+          example: k.example.trim(),
+          cardType: k.cardType || 'vocab',
+          ttsLang: editTtsLang,
+          ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+        };
+      })
       .filter((k) => k.term.length > 0 && k.meaning.length > 0);
 
     setSavingNote(true);
@@ -364,6 +399,80 @@ export function LessonDetailPage() {
     }
   };
 
+  const loadEditImageSuggestions = async (
+    targetKeywords: LessonKeyword[],
+    targetLang: SupportedTtsLang,
+    onlyMissing = false
+  ) => {
+    const eligibleTerms = Array.from(
+      new Set(
+        targetKeywords
+          .filter((kw) => {
+            if (!isSingleEnglishWordEligibleForImage(kw, targetLang)) {
+              return false;
+            }
+            if (onlyMissing && normalizeFlashcardImageUrl(kw.imageUrl)) {
+              return false;
+            }
+            return true;
+          })
+          .map((kw) => kw.term.trim().toLowerCase())
+      )
+    );
+    if (eligibleTerms.length === 0) return;
+
+    setEditImageLoading((prev) => {
+      const next = { ...prev };
+      for (const term of eligibleTerms) next[term] = true;
+      return next;
+    });
+
+    try {
+      const loaded = await fetchImageSuggestionsForTerms(eligibleTerms, 4);
+      setEditImageSuggestions((prev) => ({ ...prev, ...loaded }));
+      setEditImageFetched((prev) => {
+        const next = { ...prev };
+        for (const term of eligibleTerms) next[term] = true;
+        return next;
+      });
+    } finally {
+      setEditImageLoading((prev) => {
+        const next = { ...prev };
+        for (const term of eligibleTerms) next[term] = false;
+        return next;
+      });
+    }
+  };
+
+  const loadSingleEditImageSuggestion = async (
+    cardTerm: string,
+    queryWord?: string
+  ) => {
+    const termKey = cardTerm.trim().toLowerCase();
+    const searchWord = (queryWord || cardTerm).trim().toLowerCase();
+    if (!termKey || !searchWord) return;
+
+    setEditImageLoading((prev) => ({ ...prev, [termKey]: true }));
+    try {
+      const candidates = await fetchEnglishWordImageSuggestions(searchWord);
+      setEditImageSuggestions((prev) => {
+        const existing = queryWord ? prev[termKey] || [] : [];
+        const seen = new Set<string>();
+        const merged: FlashcardImageCandidate[] = [];
+        for (const item of [...candidates, ...existing]) {
+          if (!seen.has(item.url)) {
+            seen.add(item.url);
+            merged.push(item);
+          }
+        }
+        return { ...prev, [termKey]: merged };
+      });
+      setEditImageFetched((prev) => ({ ...prev, [termKey]: true }));
+    } finally {
+      setEditImageLoading((prev) => ({ ...prev, [termKey]: false }));
+    }
+  };
+
   const handleParseEditAiJson = () => {
     setEditError(null);
     const parsed = parseFlashcardAiResponse(
@@ -382,6 +491,7 @@ export function LessonDetailPage() {
     if (parsed.goal) setEditGoal(parsed.goal);
     if (parsed.explanation) setEditExplanation(parsed.explanation);
     setEditKeywords(parsed.keywords);
+    void loadEditImageSuggestions(parsed.keywords, parsed.ttsLang, false);
   };
 
   const handleSaveTeacherNote = async () => {
@@ -835,125 +945,258 @@ export function LessonDetailPage() {
           )}
 
           {/* Danh sách thẻ Flashcard */}
-          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                Bộ thẻ Flashcard trong bài ({editKeywords.length} thẻ)
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setEditKeywords((prev) => [
-                    ...prev,
-                    {
-                      term: '',
-                      pronunciation: '',
-                      meaning: '',
-                      example: '',
-                      ttsLang: editTtsLang,
-                    },
-                  ])
-                }
-                className="inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline dark:text-brand-400"
-              >
-                <Plus className="h-3.5 w-3.5" /> Thêm thẻ mới
-              </button>
-            </div>
+          {(() => {
+            const isEnglishEditDeck = editTtsLang.toLowerCase().startsWith('en');
+            const eligibleEditKeywords = editKeywords.filter((kw) =>
+              isSingleEnglishWordEligibleForImage(kw, editTtsLang)
+            );
+            const missingImageCount = eligibleEditKeywords.filter(
+              (kw) => !normalizeFlashcardImageUrl(kw.imageUrl)
+            ).length;
+            const selectedImageCount =
+              eligibleEditKeywords.length - missingImageCount;
+            const hasAnyEditSuggestions = eligibleEditKeywords.some((kw) => {
+              const list = editImageSuggestions[kw.term.trim().toLowerCase()];
+              return Array.isArray(list) && list.length > 0;
+            });
 
-            <div className="mt-3 space-y-2.5 max-h-72 overflow-y-auto pr-1">
-              {editKeywords.map((kw, index) => (
-                <div
-                  key={index}
-                  className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-start rounded-xl border border-slate-200/80 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900"
-                >
-                  <input
-                    type="text"
-                    placeholder="Mặt trước (Từ mới / Mẫu câu)"
-                    value={kw.term}
-                    onChange={(e) =>
-                      setEditKeywords((prev) =>
-                        prev.map((item, i) =>
-                          i === index ? { ...item, term: e.target.value } : item
-                        )
-                      )
+            return (
+              <div
+                ref={editKeywordsSectionRef}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    Bộ thẻ Flashcard trong bài ({editKeywords.length} thẻ)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditKeywords((prev) => [
+                        ...prev,
+                        {
+                          term: '',
+                          pronunciation: '',
+                          meaning: '',
+                          example: '',
+                          ttsLang: editTtsLang,
+                        },
+                      ])
                     }
-                    className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Phiên âm (IPA/Pinyin)"
-                    value={kw.pronunciation || ''}
-                    onChange={(e) =>
-                      setEditKeywords((prev) =>
-                        prev.map((item, i) =>
-                          i === index
-                            ? { ...item, pronunciation: e.target.value }
-                            : item
-                        )
-                      )
-                    }
-                    className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Mặt sau (Nghĩa TV / Đáp án)"
-                    value={kw.meaning}
-                    onChange={(e) =>
-                      setEditKeywords((prev) =>
-                        prev.map((item, i) =>
-                          i === index
-                            ? { ...item, meaning: e.target.value }
-                            : item
-                        )
-                      )
-                    }
-                    className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Câu ví dụ / Ghi chú"
-                    value={kw.example}
-                    onChange={(e) =>
-                      setEditKeywords((prev) =>
-                        prev.map((item, i) =>
-                          i === index
-                            ? { ...item, example: e.target.value }
-                            : item
-                        )
-                      )
-                    }
-                    className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <div className="sm:col-span-1 flex items-center justify-end gap-1">
-                    {editTtsLang && kw.term && (
+                    className="inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline dark:text-brand-400"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Thêm thẻ mới
+                  </button>
+                </div>
+
+                {isEnglishEditDeck && eligibleEditKeywords.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                    <div className="flex items-center gap-2">
+                      <ImageIcon className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
+                      <span>
+                        Ảnh mặt sau (thẻ 1 từ):{' '}
+                        <strong>
+                          {selectedImageCount}/{eligibleEditKeywords.length}
+                        </strong>{' '}
+                        đã duyệt
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() =>
-                          speakTextWithTts(kw.term, editTtsLang, false)
+                          void loadEditImageSuggestions(
+                            editKeywords,
+                            editTtsLang,
+                            missingImageCount > 0
+                          )
                         }
-                        title="Nghe thử"
-                        className="rounded-lg p-1.5 text-brand-600 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-950/40"
+                        className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
                       >
-                        <Volume2 className="h-3.5 w-3.5" />
+                        <RotateCw className="h-3.5 w-3.5" />
+                        {missingImageCount > 0
+                          ? `Tải gợi ý cho ${missingImageCount} thẻ chưa có ảnh`
+                          : 'Tải lại gợi ý ảnh'}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditKeywords((prev) =>
-                          prev.filter((_, i) => i !== index)
-                        )
-                      }
-                      aria-label="Xóa thẻ"
-                      className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      {hasAnyEditSuggestions && missingImageCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditKeywords((prev) =>
+                              prev.map((item) => {
+                                if (
+                                  !isSingleEnglishWordEligibleForImage(
+                                    item,
+                                    editTtsLang
+                                  ) ||
+                                  normalizeFlashcardImageUrl(item.imageUrl)
+                                ) {
+                                  return item;
+                                }
+                                const list =
+                                  editImageSuggestions[
+                                    item.term.trim().toLowerCase()
+                                  ];
+                                if (!list || list.length === 0) return item;
+                                return { ...item, imageUrl: list[0].url };
+                              })
+                            )
+                          }
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          Chọn nhanh ảnh đầu
+                        </button>
+                      )}
+                      {selectedImageCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditKeywords((prev) =>
+                              prev.map((item) => ({ ...item, imageUrl: '' }))
+                            )
+                          }
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-rose-600 dark:border-slate-700 dark:text-slate-400"
+                        >
+                          Bỏ chọn tất cả
+                        </button>
+                      )}
+                    </div>
                   </div>
+                )}
+
+                <div className="mt-3 space-y-2.5 max-h-[32rem] overflow-y-auto pr-1">
+                  {editKeywords.map((kw, index) => {
+                    const termKey = kw.term.trim().toLowerCase();
+                    const cardEligible = isSingleEnglishWordEligibleForImage(
+                      kw,
+                      editTtsLang
+                    );
+                    const showImagePicker =
+                      isEnglishEditDeck ||
+                      Boolean(normalizeFlashcardImageUrl(kw.imageUrl));
+
+                    return (
+                      <div
+                        key={index}
+                        className="rounded-xl border border-slate-200/80 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-start">
+                          <input
+                            type="text"
+                            placeholder="Mặt trước (Từ mới / Mẫu câu)"
+                            value={kw.term}
+                            onChange={(e) =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index
+                                    ? { ...item, term: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Phiên âm (IPA/Pinyin)"
+                            value={kw.pronunciation || ''}
+                            onChange={(e) =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index
+                                    ? { ...item, pronunciation: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Mặt sau (Nghĩa TV / Đáp án)"
+                            value={kw.meaning}
+                            onChange={(e) =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index
+                                    ? { ...item, meaning: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Câu ví dụ / Ghi chú"
+                            value={kw.example}
+                            onChange={(e) =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index
+                                    ? { ...item, example: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <div className="sm:col-span-1 flex items-center justify-end gap-1">
+                            {editTtsLang && kw.term && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakTextWithTts(kw.term, editTtsLang, false)
+                                }
+                                title="Nghe thử"
+                                className="rounded-lg p-1.5 text-brand-600 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-950/40"
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditKeywords((prev) =>
+                                  prev.filter((_, i) => i !== index)
+                                )
+                              }
+                              aria-label="Xóa thẻ"
+                              className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {showImagePicker && (
+                          <FlashcardImagePicker
+                            term={kw.term}
+                            eligible={cardEligible}
+                            isEnglishDeck={isEnglishEditDeck}
+                            selectedImageUrl={kw.imageUrl}
+                            suggestions={editImageSuggestions[termKey]}
+                            loading={Boolean(editImageLoading[termKey])}
+                            hasFetched={Boolean(editImageFetched[termKey])}
+                            onSelectImage={(url) =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index ? { ...item, imageUrl: url } : item
+                                )
+                              )
+                            }
+                            onRequestSuggestions={(customQuery) =>
+                              loadSingleEditImageSuggestion(kw.term, customQuery)
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
+            );
+          })()}
 
           {/* Mục tiêu & Nội dung giải thích ngữ pháp */}
           <div className="space-y-3">
@@ -1140,6 +1383,53 @@ export function LessonDetailPage() {
               </div>
             </div>
 
+            {isInstructorOrOwner &&
+              !isEditing &&
+              (() => {
+                const unreviewedImageCount = lesson.keywords.filter(
+                  (kw) =>
+                    isSingleEnglishWordEligibleForImage(kw, lessonTtsLang) &&
+                    !normalizeFlashcardImageUrl(kw.imageUrl)
+                ).length;
+
+                if (unreviewedImageCount === 0) return null;
+
+                return (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/75 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        Bài học này còn{' '}
+                        <strong>{unreviewedImageCount} thẻ tiếng Anh 1 từ</strong>{' '}
+                        chưa xác nhận ảnh minh họa mặt sau.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        syncEditFormFromLesson(lesson);
+                        setIsEditing(true);
+                        void loadEditImageSuggestions(
+                          lesson.keywords,
+                          inferDefaultTtsLang(lesson.subject, lesson.ttsLang),
+                          true
+                        );
+                        setTimeout(() => {
+                          editKeywordsSectionRef.current?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          });
+                        }, 120);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Vào duyệt ảnh cho bài này
+                    </button>
+                  </div>
+                );
+              })()}
+
             <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
               {lesson.keywords.map((kw, idx) => {
                 const key = makeSrsCardKey(lesson.id, kw.term);
@@ -1147,6 +1437,9 @@ export function LessonDetailPage() {
                 const bucket = classifySrsCardBucket(srs, todayStr);
                 const cardLang =
                   kw.ttsLang !== undefined ? kw.ttsLang : lessonTtsLang;
+                const safeImgUrl = normalizeFlashcardImageUrl(kw.imageUrl);
+                const showCardImg =
+                  Boolean(safeImgUrl) && !brokenDetailImageUrls[safeImgUrl];
 
                 const borderClass =
                   bucket === 'struggling'
@@ -1183,32 +1476,65 @@ export function LessonDetailPage() {
                       />
                     </div>
 
-                    {cardLang && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            speakTextWithTts(kw.term, cardLang, false)
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300"
-                        >
-                          <Volume2 className="h-3.5 w-3.5" /> Nghe phát âm
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            speakTextWithTts(kw.term, cardLang, true)
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                        >
-                          <Turtle className="h-3.5 w-3.5" /> Đọc chậm
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-2">
+                        {cardLang && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakTextWithTts(kw.term, cardLang, false)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 dark:bg-brand-950 dark:text-brand-300"
+                            >
+                              <Volume2 className="h-3.5 w-3.5" /> Nghe phát âm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakTextWithTts(kw.term, cardLang, true)
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                            >
+                              <Turtle className="h-3.5 w-3.5" /> Đọc chậm
+                            </button>
+                          </div>
+                        )}
 
-                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                      {kw.meaning}
-                    </p>
+                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                          {kw.meaning}
+                        </p>
+                      </div>
+
+                      {showCardImg && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxCard({
+                              term: kw.term,
+                              meaning: kw.meaning,
+                              imageUrl: safeImgUrl,
+                            })
+                          }
+                          title="Bấm để xem ảnh minh họa lớn"
+                          className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-2xs hover:scale-105 transition dark:border-slate-700"
+                        >
+                          <img
+                            src={safeImgUrl}
+                            alt={kw.meaning}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenDetailImageUrls((prev) => ({
+                                ...prev,
+                                [safeImgUrl]: true,
+                              }))
+                            }
+                            className="h-full w-full object-contain"
+                          />
+                        </button>
+                      )}
+                    </div>
 
                     {kw.example && (
                       <p className="rounded-xl bg-white p-2.5 text-xs text-slate-600 border border-slate-200/60 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-300">
@@ -1369,6 +1695,45 @@ export function LessonDetailPage() {
             }
           }}
         />
+      )}
+
+      {lightboxCard && (
+        <ModalDialog
+          open={true}
+          onClose={() => setLightboxCard(null)}
+          closedBy="any"
+          ariaLabel={`Xem ảnh minh họa: ${lightboxCard.term}`}
+          className="max-w-sm"
+        >
+          <div className="w-full rounded-3xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-800 dark:bg-slate-900 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  {lightboxCard.term}
+                </div>
+                <div className="text-xs font-semibold text-brand-700 dark:text-brand-400 truncate">
+                  {lightboxCard.meaning}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLightboxCard(null)}
+                aria-label="Đóng xem ảnh"
+                className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex h-64 w-full items-center justify-center rounded-2xl border border-slate-200 bg-white p-3">
+              <img
+                src={lightboxCard.imageUrl}
+                alt={lightboxCard.meaning}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-contain"
+              />
+            </div>
+          </div>
+        </ModalDialog>
       )}
 
       {showDeleteConfirm && (

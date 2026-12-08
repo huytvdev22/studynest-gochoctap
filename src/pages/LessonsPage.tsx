@@ -15,6 +15,7 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   Layers,
   PlayCircle,
   Plus,
@@ -87,6 +88,14 @@ import { buildDeckCardsFromLessons } from '@/lib/flashcardVerification';
 import { EmptyState } from '@/components/ui/ThemeBadges';
 import { CurriculumResourcesModal } from '@/components/study/CurriculumResourcesModal';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
+import { FlashcardImagePicker } from '@/components/study/FlashcardImagePicker';
+import {
+  fetchEnglishWordImageSuggestions,
+  fetchImageSuggestionsForTerms,
+  isSingleEnglishWordEligibleForImage,
+  normalizeFlashcardImageUrl,
+  type FlashcardImageCandidate,
+} from '@/lib/flashcardImageSuggestions';
 
 export function LessonsPage() {
   const { user } = useAuth();
@@ -162,6 +171,15 @@ export function LessonsPage() {
   const [aiPastedJson, setAiPastedJson] = useState<string>('');
   const [copiedFlashcardPrompt, setCopiedFlashcardPrompt] =
     useState<boolean>(false);
+  const [imageSuggestionsByTerm, setImageSuggestionsByTerm] = useState<
+    Record<string, FlashcardImageCandidate[]>
+  >({});
+  const [imageLoadingTerms, setImageLoadingTerms] = useState<
+    Record<string, boolean>
+  >({});
+  const [imageFetchedTerms, setImageFetchedTerms] = useState<
+    Record<string, boolean>
+  >({});
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
@@ -347,6 +365,9 @@ export function LessonsPage() {
     setGoal('');
     setExplanation('');
     setKeywords([{ term: '', pronunciation: '', meaning: '', example: '' }]);
+    setImageSuggestionsByTerm({});
+    setImageLoadingTerms({});
+    setImageFetchedTerms({});
 
     const { subject: chosenSubject, unitTitle: chosenUnit } =
       resolveCreateLessonModalDefaults({
@@ -517,6 +538,80 @@ export function LessonsPage() {
     }
   };
 
+  const loadSuggestionsForKeywords = async (
+    targetKeywords: LessonKeyword[],
+    targetLang: SupportedTtsLang,
+    onlyMissing = false
+  ) => {
+    const eligibleTerms = Array.from(
+      new Set(
+        targetKeywords
+          .filter((kw) => {
+            if (!isSingleEnglishWordEligibleForImage(kw, targetLang)) {
+              return false;
+            }
+            if (onlyMissing && normalizeFlashcardImageUrl(kw.imageUrl)) {
+              return false;
+            }
+            return true;
+          })
+          .map((kw) => kw.term.trim().toLowerCase())
+      )
+    );
+    if (eligibleTerms.length === 0) return;
+
+    setImageLoadingTerms((prev) => {
+      const next = { ...prev };
+      for (const term of eligibleTerms) next[term] = true;
+      return next;
+    });
+
+    try {
+      const loaded = await fetchImageSuggestionsForTerms(eligibleTerms, 4);
+      setImageSuggestionsByTerm((prev) => ({ ...prev, ...loaded }));
+      setImageFetchedTerms((prev) => {
+        const next = { ...prev };
+        for (const term of eligibleTerms) next[term] = true;
+        return next;
+      });
+    } finally {
+      setImageLoadingTerms((prev) => {
+        const next = { ...prev };
+        for (const term of eligibleTerms) next[term] = false;
+        return next;
+      });
+    }
+  };
+
+  const loadSuggestionsForSingleCard = async (
+    cardTerm: string,
+    queryWord?: string
+  ) => {
+    const termKey = cardTerm.trim().toLowerCase();
+    const searchWord = (queryWord || cardTerm).trim().toLowerCase();
+    if (!termKey || !searchWord) return;
+
+    setImageLoadingTerms((prev) => ({ ...prev, [termKey]: true }));
+    try {
+      const candidates = await fetchEnglishWordImageSuggestions(searchWord);
+      setImageSuggestionsByTerm((prev) => {
+        const existing = queryWord ? prev[termKey] || [] : [];
+        const seen = new Set<string>();
+        const merged: FlashcardImageCandidate[] = [];
+        for (const item of [...candidates, ...existing]) {
+          if (!seen.has(item.url)) {
+            seen.add(item.url);
+            merged.push(item);
+          }
+        }
+        return { ...prev, [termKey]: merged };
+      });
+      setImageFetchedTerms((prev) => ({ ...prev, [termKey]: true }));
+    } finally {
+      setImageLoadingTerms((prev) => ({ ...prev, [termKey]: false }));
+    }
+  };
+
   const handleParseAiFlashcardJson = () => {
     setFormError(null);
     const parsed = parseFlashcardAiResponse(aiPastedJson, subject, unitTitle);
@@ -555,6 +650,7 @@ export function LessonsPage() {
     setGoal(parsed.goal);
     setExplanation(parsed.explanation);
     setKeywords(parsed.keywords);
+    void loadSuggestionsForKeywords(parsed.keywords, parsed.ttsLang, false);
   };
 
   const handleAddKeywordRow = () => {
@@ -597,14 +693,18 @@ export function LessonsPage() {
     }
 
     const cleanedKeywords: LessonKeyword[] = keywords
-      .map((k) => ({
-        term: k.term.trim(),
-        pronunciation: (k.pronunciation || '').trim(),
-        meaning: k.meaning.trim(),
-        example: k.example.trim(),
-        cardType: k.cardType || 'vocab',
-        ttsLang,
-      }))
+      .map((k) => {
+        const cleanImageUrl = normalizeFlashcardImageUrl(k.imageUrl);
+        return {
+          term: k.term.trim(),
+          pronunciation: (k.pronunciation || '').trim(),
+          meaning: k.meaning.trim(),
+          example: k.example.trim(),
+          cardType: k.cardType || 'vocab',
+          ttsLang,
+          ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+        };
+      })
       .filter((k) => k.term.length > 0 && k.meaning.length > 0);
 
     setSaving(true);
@@ -2207,92 +2307,229 @@ export function LessonsPage() {
               )}
 
               {/* Preview & Chỉnh sửa danh sách thẻ Flashcard */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                    Bộ thẻ Flashcard trong bài ({keywords.length} thẻ)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAddKeywordRow}
-                    className="text-xs font-bold text-brand-700 hover:underline dark:text-brand-400"
-                  >
-                    + Thêm thẻ mới
-                  </button>
-                </div>
+              {(() => {
+                const isEnglishDeck = ttsLang.toLowerCase().startsWith('en');
+                const eligibleKeywords = keywords.filter((kw) =>
+                  isSingleEnglishWordEligibleForImage(kw, ttsLang)
+                );
+                const selectedImageCount = eligibleKeywords.filter((kw) =>
+                  Boolean(normalizeFlashcardImageUrl(kw.imageUrl))
+                ).length;
+                const hasAnySuggestions = eligibleKeywords.some((kw) => {
+                  const list =
+                    imageSuggestionsByTerm[kw.term.trim().toLowerCase()];
+                  return Array.isArray(list) && list.length > 0;
+                });
 
-                <div className="mt-3 space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                  {keywords.map((kw, index) => (
-                    <div
-                      key={index}
-                      className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-start rounded-xl border border-slate-200/80 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900"
-                    >
-                      <input
-                        type="text"
-                        placeholder="Mặt trước (Từ mới / Mẫu câu / Câu hỏi)"
-                        value={kw.term}
-                        onChange={(e) =>
-                          handleKeywordChange(index, 'term', e.target.value)
-                        }
-                        className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Phiên âm (IPA/Pinyin)"
-                        value={kw.pronunciation || ''}
-                        onChange={(e) =>
-                          handleKeywordChange(
-                            index,
-                            'pronunciation',
-                            e.target.value
-                          )
-                        }
-                        className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Mặt sau (Nghĩa TV / Đáp án)"
-                        value={kw.meaning}
-                        onChange={(e) =>
-                          handleKeywordChange(index, 'meaning', e.target.value)
-                        }
-                        className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Câu ví dụ / Ghi chú"
-                        value={kw.example}
-                        onChange={(e) =>
-                          handleKeywordChange(index, 'example', e.target.value)
-                        }
-                        className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                      />
-                      <div className="sm:col-span-1 flex items-center justify-end gap-1">
-                        {ttsLang && kw.term && (
+                return (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                        Bộ thẻ Flashcard trong bài ({keywords.length} thẻ)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleAddKeywordRow}
+                        className="text-xs font-bold text-brand-700 hover:underline dark:text-brand-400"
+                      >
+                        + Thêm thẻ mới
+                      </button>
+                    </div>
+
+                    {isEnglishDeck && eligibleKeywords.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                        <div className="flex items-center gap-2">
+                          <ImageIcon className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
+                          <span>
+                            Ảnh mặt sau (thẻ 1 từ):{' '}
+                            <strong>
+                              {selectedImageCount}/{eligibleKeywords.length}
+                            </strong>{' '}
+                            đã chọn
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() =>
-                              speakTextWithTts(kw.term, ttsLang, false)
+                              void loadSuggestionsForKeywords(
+                                keywords,
+                                ttsLang,
+                                false
+                              )
                             }
-                            title="Nghe thử"
-                            className="rounded-lg p-1.5 text-brand-600 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-950/40"
+                            className="inline-flex items-center gap-1 rounded-lg border border-brand-300 bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-100 dark:border-brand-800 dark:bg-brand-950/50 dark:text-brand-300"
                           >
-                            <Volume2 className="h-3.5 w-3.5" />
+                            <RotateCw className="h-3.5 w-3.5" />
+                            Tải gợi ý ảnh
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveKeywordRow(index)}
-                          aria-label="Xóa thẻ"
-                          className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          {hasAnySuggestions && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setKeywords((prev) =>
+                                  prev.map((item) => {
+                                    if (
+                                      !isSingleEnglishWordEligibleForImage(
+                                        item,
+                                        ttsLang
+                                      ) ||
+                                      normalizeFlashcardImageUrl(item.imageUrl)
+                                    ) {
+                                      return item;
+                                    }
+                                    const list =
+                                      imageSuggestionsByTerm[
+                                        item.term.trim().toLowerCase()
+                                      ];
+                                    if (!list || list.length === 0) return item;
+                                    return { ...item, imageUrl: list[0].url };
+                                  })
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              Chọn nhanh ảnh đầu
+                            </button>
+                          )}
+                          {selectedImageCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setKeywords((prev) =>
+                                  prev.map((item) => ({
+                                    ...item,
+                                    imageUrl: '',
+                                  }))
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-rose-600 dark:border-slate-700 dark:text-slate-400"
+                            >
+                              Bỏ chọn tất cả
+                            </button>
+                          )}
+                        </div>
                       </div>
+                    )}
+
+                    <div className="mt-3 space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                      {keywords.map((kw, index) => {
+                        const termKey = kw.term.trim().toLowerCase();
+                        const cardEligible =
+                          isSingleEnglishWordEligibleForImage(kw, ttsLang);
+                        const showImagePicker =
+                          isEnglishDeck ||
+                          Boolean(normalizeFlashcardImageUrl(kw.imageUrl));
+
+                        return (
+                          <div
+                            key={index}
+                            className="rounded-xl border border-slate-200/80 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-start">
+                              <input
+                                type="text"
+                                placeholder="Mặt trước (Từ mới / Mẫu câu / Câu hỏi)"
+                                value={kw.term}
+                                onChange={(e) =>
+                                  handleKeywordChange(
+                                    index,
+                                    'term',
+                                    e.target.value
+                                  )
+                                }
+                                className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Phiên âm (IPA/Pinyin)"
+                                value={kw.pronunciation || ''}
+                                onChange={(e) =>
+                                  handleKeywordChange(
+                                    index,
+                                    'pronunciation',
+                                    e.target.value
+                                  )
+                                }
+                                className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Mặt sau (Nghĩa TV / Đáp án)"
+                                value={kw.meaning}
+                                onChange={(e) =>
+                                  handleKeywordChange(
+                                    index,
+                                    'meaning',
+                                    e.target.value
+                                  )
+                                }
+                                className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                              />
+                              <input
+                                type="text"
+                                placeholder="Câu ví dụ / Ghi chú"
+                                value={kw.example}
+                                onChange={(e) =>
+                                  handleKeywordChange(
+                                    index,
+                                    'example',
+                                    e.target.value
+                                  )
+                                }
+                                className="sm:col-span-3 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                              />
+                              <div className="sm:col-span-1 flex items-center justify-end gap-1">
+                                {ttsLang && kw.term && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      speakTextWithTts(kw.term, ttsLang, false)
+                                    }
+                                    title="Nghe thử"
+                                    className="rounded-lg p-1.5 text-brand-600 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-950/40"
+                                  >
+                                    <Volume2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveKeywordRow(index)}
+                                  aria-label="Xóa thẻ"
+                                  className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {showImagePicker && (
+                              <FlashcardImagePicker
+                                term={kw.term}
+                                eligible={cardEligible}
+                                isEnglishDeck={isEnglishDeck}
+                                selectedImageUrl={kw.imageUrl}
+                                suggestions={imageSuggestionsByTerm[termKey]}
+                                loading={Boolean(imageLoadingTerms[termKey])}
+                                hasFetched={Boolean(imageFetchedTerms[termKey])}
+                                onSelectImage={(url) =>
+                                  handleKeywordChange(index, 'imageUrl', url)
+                                }
+                                onRequestSuggestions={(customQuery) =>
+                                  loadSuggestionsForSingleCard(
+                                    kw.term,
+                                    customQuery
+                                  )
+                                }
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

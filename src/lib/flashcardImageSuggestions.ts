@@ -1,0 +1,410 @@
+import type { LessonKeyword, SupportedTtsLang } from '@/types/domain';
+
+export interface FlashcardImageCandidate {
+  id: string;
+  url: string;
+  source: 'arasaac' | 'wikipedia';
+  sourceLabel: string; // 'Tranh vẽ' | 'Ảnh thật'
+  caption: string;
+}
+
+const ENGLISH_SINGLE_WORD_REGEX = /^[A-Za-z]{2,24}$/;
+const ENGLISH_SEARCH_QUERY_REGEX = /^[a-z][a-z\s-]{1,35}$/;
+
+// Các từ chức năng / đại từ / chào hỏi trừu tượng không phù hợp minh họa bằng ảnh đơn lẻ
+const ENGLISH_IMAGE_STOP_WORDS = new Set<string>([
+  'the',
+  'and',
+  'for',
+  'are',
+  'but',
+  'not',
+  'you',
+  'all',
+  'can',
+  'had',
+  'her',
+  'was',
+  'one',
+  'our',
+  'out',
+  'has',
+  'his',
+  'how',
+  'its',
+  'may',
+  'who',
+  'did',
+  'get',
+  'let',
+  'too',
+  'use',
+  'yes',
+  'she',
+  'him',
+  'they',
+  'them',
+  'this',
+  'that',
+  'these',
+  'those',
+  'with',
+  'from',
+  'have',
+  'were',
+  'been',
+  'will',
+  'would',
+  'could',
+  'should',
+  'what',
+  'when',
+  'where',
+  'which',
+  'why',
+  'because',
+  'very',
+  'just',
+  'also',
+  'then',
+  'than',
+  'here',
+  'there',
+  'some',
+  'any',
+  'many',
+  'much',
+  'more',
+  'most',
+  'other',
+  'such',
+  'into',
+  'onto',
+  'about',
+  'your',
+  'their',
+  'mine',
+  'yours',
+  'hello',
+  'hi',
+  'bye',
+  'goodbye',
+  'please',
+  'sorry',
+  'thanks',
+  'thank',
+  'okay',
+  'name',
+  'is',
+  'am',
+  'be',
+  'do',
+  'does',
+  'to',
+  'of',
+  'in',
+  'on',
+  'at',
+  'by',
+  'as',
+  'or',
+  'if',
+  'so',
+  'no',
+  'my',
+  'we',
+  'he',
+  'it',
+  'us',
+  'me',
+]);
+
+const SUGGESTION_CACHE = new Map<string, FlashcardImageCandidate[]>();
+const IN_FLIGHT_SUGGESTIONS = new Map<string, Promise<FlashcardImageCandidate[]>>();
+
+/**
+ * Chuẩn hóa và kiểm tra URL ảnh minh họa Flashcard.
+ * Chỉ chấp nhận giao thức http/https và giới hạn độ dài an toàn để lưu Firestore.
+ */
+export function normalizeFlashcardImageUrl(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 600) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Kiểm tra xem thẻ có phải là thẻ tiếng Anh gồm đúng 1 từ đơn hợp lệ để gợi ý ảnh hay không.
+ */
+export function isSingleEnglishWordEligibleForImage(
+  keyword: Pick<LessonKeyword, 'term' | 'cardType' | 'ttsLang'>,
+  fallbackTtsLang?: SupportedTtsLang
+): boolean {
+  const effectiveLang =
+    keyword.ttsLang !== undefined ? keyword.ttsLang : fallbackTtsLang || '';
+  if (!effectiveLang.toLowerCase().startsWith('en')) {
+    return false;
+  }
+
+  if (keyword.cardType === 'sentence' || keyword.cardType === 'concept') {
+    return false;
+  }
+
+  const trimmed = (keyword.term || '').trim();
+  if (!ENGLISH_SINGLE_WORD_REGEX.test(trimmed)) {
+    return false;
+  }
+
+  return !ENGLISH_IMAGE_STOP_WORDS.has(trimmed.toLowerCase());
+}
+
+/**
+ * Chuẩn hóa danh sách ứng viên tranh vẽ sư phạm từ ARASAAC Pictograms API.
+ */
+export function parseArasaacPictogramsResponse(
+  raw: unknown,
+  queryWord: string,
+  maxItems = 5
+): FlashcardImageCandidate[] {
+  if (!Array.isArray(raw) || maxItems <= 0) return [];
+
+  const cleanItems = raw
+    .filter((item): item is Record<string, unknown> => {
+      if (!item || typeof item !== 'object') return false;
+      const obj = item as Record<string, unknown>;
+      const id = obj._id;
+      if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+        return false;
+      }
+      if (obj.sex === true || obj.violence === true) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aSchematic = a.schematic === true ? 1 : 0;
+      const bSchematic = b.schematic === true ? 1 : 0;
+      if (aSchematic !== bSchematic) return aSchematic - bSchematic;
+
+      const aColor = a.aacColor === false ? 1 : 0;
+      const bColor = b.aacColor === false ? 1 : 0;
+      return aColor - bColor;
+    });
+
+  const seenIds = new Set<number>();
+  const results: FlashcardImageCandidate[] = [];
+
+  for (const item of cleanItems) {
+    const id = item._id as number;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const url = normalizeFlashcardImageUrl(
+      `https://static.arasaac.org/pictograms/${id}/${id}_300.png`
+    );
+    if (!url) continue;
+
+    let caption = queryWord.trim();
+    if (Array.isArray(item.keywords) && item.keywords.length > 0) {
+      const firstKw = item.keywords.find(
+        (kw): kw is { keyword: string } =>
+          Boolean(kw) &&
+          typeof kw === 'object' &&
+          typeof (kw as { keyword?: unknown }).keyword === 'string' &&
+          (kw as { keyword: string }).keyword.trim().length > 0
+      );
+      if (firstKw) {
+        caption = firstKw.keyword.trim();
+      }
+    }
+
+    results.push({
+      id: `arasaac_${id}`,
+      url,
+      source: 'arasaac',
+      sourceLabel: 'Tranh vẽ',
+      caption,
+    });
+
+    if (results.length >= maxItems) break;
+  }
+
+  return results;
+}
+
+/**
+ * Chuẩn hóa ứng viên ảnh chụp thực tế từ Wikipedia REST Summary API.
+ */
+export function parseWikipediaSummaryResponse(
+  raw: unknown,
+  queryWord: string
+): FlashcardImageCandidate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type !== 'standard') return null;
+
+  const thumbnail = obj.thumbnail;
+  if (!thumbnail || typeof thumbnail !== 'object') return null;
+  const rawSource = (thumbnail as { source?: unknown }).source;
+  if (typeof rawSource !== 'string') return null;
+
+  const normalizedUrl = normalizeFlashcardImageUrl(rawSource);
+  if (!normalizedUrl) return null;
+
+  // Bỏ qua ảnh SVG dạng biểu tượng/sơ đồ của Wikipedia, ưu tiên ảnh chụp raster
+  try {
+    const pathname = new URL(normalizedUrl).pathname.toLowerCase();
+    if (pathname.endsWith('.svg')) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const description =
+    typeof obj.description === 'string' && obj.description.trim()
+      ? obj.description.trim()
+      : '';
+  const title =
+    typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : '';
+
+  return {
+    id: `wiki_${queryWord.trim().toLowerCase().replace(/\s+/g, '_')}`,
+    url: normalizedUrl,
+    source: 'wikipedia',
+    sourceLabel: 'Ảnh thật',
+    caption: description || title || queryWord.trim(),
+  };
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  timeoutMs = 8000
+): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Gọi song song ARASAAC + Wikipedia để lấy tối đa 5 tranh vẽ + 1 ảnh thật cho 1 từ/cụm tìm kiếm tiếng Anh.
+ * Kết quả được cache trong RAM phiên làm việc để tránh gọi lặp.
+ */
+export async function fetchEnglishWordImageSuggestions(
+  rawWord: string
+): Promise<FlashcardImageCandidate[]> {
+  const normalizedQuery = (rawWord || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!normalizedQuery || !ENGLISH_SEARCH_QUERY_REGEX.test(normalizedQuery)) {
+    return [];
+  }
+
+  const cached = SUGGESTION_CACHE.get(normalizedQuery);
+  if (cached) {
+    return cached;
+  }
+
+  const existingPromise = IN_FLIGHT_SUGGESTIONS.get(normalizedQuery);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async () => {
+    const encodedWord = encodeURIComponent(normalizedQuery);
+    const wikiSlug = encodeURIComponent(normalizedQuery.replace(/\s+/g, '_'));
+
+    const [arasaacResult, wikiResult] = await Promise.allSettled([
+      fetchJsonWithTimeout(
+        `https://api.arasaac.org/v1/pictograms/en/bestsearch/${encodedWord}`
+      ),
+      fetchJsonWithTimeout(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${wikiSlug}`
+      ),
+    ]);
+
+    const arasaacCandidates =
+      arasaacResult.status === 'fulfilled'
+        ? parseArasaacPictogramsResponse(arasaacResult.value, normalizedQuery, 5)
+        : [];
+
+    const wikiCandidate =
+      wikiResult.status === 'fulfilled'
+        ? parseWikipediaSummaryResponse(wikiResult.value, normalizedQuery)
+        : null;
+
+    const merged: FlashcardImageCandidate[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const item of arasaacCandidates) {
+      if (!seenUrls.has(item.url)) {
+        seenUrls.add(item.url);
+        merged.push(item);
+      }
+    }
+
+    if (wikiCandidate && !seenUrls.has(wikiCandidate.url)) {
+      seenUrls.add(wikiCandidate.url);
+      merged.push(wikiCandidate);
+    }
+
+    SUGGESTION_CACHE.set(normalizedQuery, merged);
+    return merged;
+  })();
+
+  IN_FLIGHT_SUGGESTIONS.set(normalizedQuery, task);
+  try {
+    return await task;
+  } finally {
+    IN_FLIGHT_SUGGESTIONS.delete(normalizedQuery);
+  }
+}
+
+/**
+ * Tải gợi ý ảnh hàng loạt cho danh sách từ với giới hạn đồng thời gọn nhẹ.
+ */
+export async function fetchImageSuggestionsForTerms(
+  words: string[],
+  concurrency = 4
+): Promise<Record<string, FlashcardImageCandidate[]>> {
+  const uniqueTerms = Array.from(
+    new Set(
+      words
+        .map((w) => w.trim().toLowerCase())
+        .filter((w) => ENGLISH_SEARCH_QUERY_REGEX.test(w))
+    )
+  );
+
+  const result: Record<string, FlashcardImageCandidate[]> = {};
+  if (uniqueTerms.length === 0) return result;
+
+  const batchSize = Math.max(1, Math.min(6, concurrency));
+  for (let i = 0; i < uniqueTerms.length; i += batchSize) {
+    const chunk = uniqueTerms.slice(i, i + batchSize);
+    const chunkResults = await Promise.all(
+      chunk.map(async (term) => ({
+        term,
+        candidates: await fetchEnglishWordImageSuggestions(term),
+      }))
+    );
+    for (const entry of chunkResults) {
+      result[entry.term] = entry.candidates;
+    }
+  }
+
+  return result;
+}

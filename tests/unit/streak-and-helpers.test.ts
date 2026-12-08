@@ -85,6 +85,12 @@ import {
   getSecondsForSrsBucket,
   getTimerUrgencyLevel,
 } from '@/lib/studyTimer';
+import {
+  isSingleEnglishWordEligibleForImage,
+  normalizeFlashcardImageUrl,
+  parseArasaacPictogramsResponse,
+  parseWikipediaSummaryResponse,
+} from '@/lib/flashcardImageSuggestions';
 import { Timestamp } from 'firebase/firestore';
 import type {
   Assignment,
@@ -1670,6 +1676,243 @@ describe('Study Timer Engine (Thích ứng SRS & Hiệu ứng đếm ngược)',
     expect(formatCountdownLabel(45)).toBe('45s');
     expect(formatCountdownLabel(90)).toBe('1:30');
     expect(formatCountdownLabel(300)).toBe('5:00');
+  });
+});
+
+describe('Flashcard Image Suggestions & Eligibility', () => {
+  it('chỉ cho phép thẻ tiếng Anh đúng 1 từ đơn hợp lệ và loại bỏ mẫu câu / stop-words / ngôn ngữ khác', () => {
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'apple', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(true);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: '  Eraser ', cardType: 'vocab' },
+        'en-GB'
+      )
+    ).toBe(true);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'watch', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(true);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'swim', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(true);
+
+    // Loại mẫu câu nhiều từ, ký tự đặc biệt, từ 1 chữ cái
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'What is it?', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'play soccer', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'a/b', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'desk!', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: '123', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'a', cardType: 'vocab', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+
+    // Loại cardType sentence hoặc concept
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'swim', cardType: 'sentence', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'addition', cardType: 'concept', ttsLang: 'en-US' },
+        'en-US'
+      )
+    ).toBe(false);
+
+    // Loại stop-words
+    for (const sw of ['the', 'is', 'can', 'hello', 'because', 'they']) {
+      expect(
+        isSingleEnglishWordEligibleForImage(
+          { term: sw, cardType: 'vocab', ttsLang: 'en-US' },
+          'en-US'
+        )
+      ).toBe(false);
+    }
+
+    // Loại ngôn ngữ không phải tiếng Anh
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'apple', cardType: 'vocab', ttsLang: '' },
+        ''
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'hello', cardType: 'vocab', ttsLang: 'vi-VN' },
+        'vi-VN'
+      )
+    ).toBe(false);
+    expect(
+      isSingleEnglishWordEligibleForImage(
+        { term: 'nihao', cardType: 'vocab', ttsLang: 'zh-CN' },
+        'zh-CN'
+      )
+    ).toBe(false);
+  });
+
+  it('chuẩn hóa và lọc an toàn URL ảnh minh họa', () => {
+    expect(
+      normalizeFlashcardImageUrl(
+        '  https://static.arasaac.org/pictograms/2462/2462_300.png  '
+      )
+    ).toBe('https://static.arasaac.org/pictograms/2462/2462_300.png');
+    expect(normalizeFlashcardImageUrl('javascript:alert(1)')).toBe('');
+    expect(
+      normalizeFlashcardImageUrl('data:image/png;base64,iVBORw0KGgo=')
+    ).toBe('');
+    expect(normalizeFlashcardImageUrl('not-a-valid-url')).toBe('');
+    expect(normalizeFlashcardImageUrl('')).toBe('');
+  });
+
+  it('lọc an toàn trẻ em, ưu tiên tranh màu không schematic và chuẩn hóa URL ARASAAC', () => {
+    const rawArasaac = [
+      {
+        _id: 100,
+        sex: true,
+        violence: false,
+        schematic: false,
+        aacColor: true,
+        keywords: [{ keyword: 'unsafe' }],
+      },
+      {
+        _id: 101,
+        sex: false,
+        violence: true,
+        schematic: false,
+        aacColor: true,
+        keywords: [{ keyword: 'unsafe2' }],
+      },
+      {
+        _id: 202,
+        sex: false,
+        violence: false,
+        schematic: true,
+        aacColor: true,
+        keywords: [{ keyword: 'schematic watch' }],
+      },
+      {
+        _id: 303,
+        sex: false,
+        violence: false,
+        schematic: false,
+        aacColor: true,
+        keywords: [{ keyword: 'wristwatch' }],
+      },
+      {
+        _id: 303,
+        sex: false,
+        violence: false,
+        schematic: false,
+        aacColor: true,
+        keywords: [{ keyword: 'duplicate' }],
+      },
+      {
+        _id: 404,
+        sex: false,
+        violence: false,
+        schematic: false,
+        aacColor: false,
+        keywords: [{ keyword: 'bw watch' }],
+      },
+    ];
+
+    const parsed = parseArasaacPictogramsResponse(rawArasaac, 'watch', 2);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toEqual({
+      id: 'arasaac_303',
+      url: 'https://static.arasaac.org/pictograms/303/303_300.png',
+      source: 'arasaac',
+      sourceLabel: 'Tranh vẽ',
+      caption: 'wristwatch',
+    });
+    expect(parsed[1].id).toBe('arasaac_404');
+  });
+
+  it('parse đúng ảnh Wikipedia standard và loại trang disambiguation / không có ảnh', () => {
+    const standard = parseWikipediaSummaryResponse(
+      {
+        type: 'standard',
+        title: 'Eraser',
+        description: 'Stationery item used for erasing marks on paper',
+        thumbnail: {
+          source:
+            'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e8/Office-pink-erasers.jpg/330px-Office-pink-erasers.jpg',
+        },
+      },
+      'eraser'
+    );
+    expect(standard).toEqual({
+      id: 'wiki_eraser',
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e8/Office-pink-erasers.jpg/330px-Office-pink-erasers.jpg',
+      source: 'wikipedia',
+      sourceLabel: 'Ảnh thật',
+      caption: 'Stationery item used for erasing marks on paper',
+    });
+
+    expect(
+      parseWikipediaSummaryResponse(
+        {
+          type: 'disambiguation',
+          title: 'Swim',
+          thumbnail: { source: 'https://example.com/swim.jpg' },
+        },
+        'swim'
+      )
+    ).toBeNull();
+
+    expect(
+      parseWikipediaSummaryResponse(
+        {
+          type: 'standard',
+          title: 'Symbol',
+          thumbnail: { source: 'https://example.com/icon.svg' },
+        },
+        'symbol'
+      )
+    ).toBeNull();
+
+    expect(
+      parseWikipediaSummaryResponse({ type: 'standard', title: 'NoImg' }, 'noimg')
+    ).toBeNull();
   });
 });
 

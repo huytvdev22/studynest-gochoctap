@@ -22,6 +22,7 @@ import {
   X,
   XCircle,
   Zap,
+  ZoomIn,
 } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/ModalPortal';
 import {
@@ -72,6 +73,7 @@ import {
   type StudyDeckCard,
   type VerificationPlan,
 } from '@/lib/flashcardVerification';
+import { normalizeFlashcardImageUrl } from '@/lib/flashcardImageSuggestions';
 import {
   BASE_QUESTION_SECONDS,
   FLASHCARD_BACK_DECISION_SECONDS,
@@ -421,6 +423,14 @@ export function FlashcardStudyModal({
   const [slideDirection, setSlideDirection] = useState<'next' | 'prev' | null>(
     null
   );
+  const [brokenImageUrls, setBrokenImageUrls] = useState<
+    Record<string, boolean>
+  >({});
+  const [zoomedImage, setZoomedImage] = useState<{
+    url: string;
+    term: string;
+    meaning: string;
+  } | null>(null);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Giai đoạn 2: Nối từ 2 cột
@@ -603,6 +613,22 @@ export function FlashcardStudyModal({
     handledTimeoutKeyRef.current = null;
     setSecondsLeft(activeStepTimer.total);
   }, [activeStepTimer.key, activeStepTimer.total]);
+
+  // Prefetch ảnh mặt sau cho thẻ hiện tại & thẻ kế tiếp để khi lật thẻ hiển thị tức thì
+  useEffect(() => {
+    const idx = isReferencePreview ? refIndex : currentIndex;
+    setZoomedImage(null);
+    if (typeof window === 'undefined') return;
+    const urlsToPreload = [cards[idx], cards[idx + 1]]
+      .map((c) => normalizeFlashcardImageUrl(c?.keyword?.imageUrl))
+      .filter((u): u is string => Boolean(u) && !brokenImageUrls[u]);
+
+    for (const url of urlsToPreload) {
+      const img = new window.Image();
+      img.referrerPolicy = 'no-referrer';
+      img.src = url;
+    }
+  }, [isReferencePreview, refIndex, currentIndex, cards, brokenImageUrls]);
 
   useEffect(() => {
     if (!activeStepTimer.active || timerPaused || secondsLeft <= 0) {
@@ -2082,7 +2108,7 @@ export function FlashcardStudyModal({
                   : ''
               }`}
             >
-              <div className="perspective-1000 w-full min-h-[270px] select-none">
+              <div className="perspective-1000 w-full select-none">
                 <div
                   onClick={handleFlipCard}
                   role="button"
@@ -2096,7 +2122,7 @@ export function FlashcardStudyModal({
                   aria-label={
                     activeFlashcardFlipped ? 'Lật về mặt trước' : 'Lật xem mặt sau'
                   }
-                  className={`relative w-full min-h-[270px] cursor-pointer transition-transform duration-500 preserve-3d rounded-3xl ${
+                  className={`grid w-full min-h-[270px] cursor-pointer transition-transform duration-500 preserve-3d rounded-3xl ${
                     activeFlashcardFlipped ? 'rotate-y-180' : ''
                   } ${getUrgencyFrameClass(
                     activeUrgency,
@@ -2106,24 +2132,26 @@ export function FlashcardStudyModal({
                 >
                   {/* Mặt trước */}
                   <div
-                    className={`absolute inset-0 w-full h-full backface-hidden rounded-3xl ${srsTheme.frontBorder} ${srsTheme.frontBg} p-6 sm:p-8 flex flex-col items-center justify-center text-center shadow-md hover:shadow-lg transition-all duration-300 ${
+                    className={`col-start-1 row-start-1 relative w-full min-h-[270px] backface-hidden rounded-3xl ${srsTheme.frontBorder} ${srsTheme.frontBg} p-5 sm:p-7 flex flex-col justify-between text-center shadow-md hover:shadow-lg transition-all duration-300 ${
                       activeFlashcardFlipped
                         ? 'opacity-0 invisible pointer-events-none'
                         : 'opacity-100 visible pointer-events-auto'
                     }`}
                   >
-                    <span
-                      className={`absolute top-3.5 left-4 rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-bold shadow-2xs dark:bg-slate-800 ${srsTheme.tagText}`}
-                    >
-                      Mặt trước (Từ / Mẫu câu / Câu hỏi)
-                    </span>
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span
+                        className={`rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-bold shadow-2xs dark:bg-slate-800 ${srsTheme.tagText}`}
+                      >
+                        Mặt trước (Từ / Mẫu câu / Câu hỏi)
+                      </span>
 
-                    <span className="absolute top-3.5 right-4 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200">
-                      <RotateCw className="h-3.5 w-3.5" />
-                      Bấm để lật thẻ
-                    </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200">
+                        <RotateCw className="h-3.5 w-3.5" />
+                        Bấm để lật thẻ
+                      </span>
+                    </div>
 
-                    <div className="mt-4 max-w-lg space-y-3 w-full">
+                    <div className="my-auto py-3 max-w-lg mx-auto space-y-3 w-full">
                       <div
                         lang={activeTtsLang || undefined}
                         className="text-3xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight"
@@ -2177,90 +2205,169 @@ export function FlashcardStudyModal({
 
                   {/* Mặt sau */}
                   <div
-                    className={`absolute inset-0 w-full h-full backface-hidden rotate-y-180 rounded-3xl ${srsTheme.backBorder} ${srsTheme.backBg} p-6 sm:p-8 flex flex-col items-center justify-center text-center shadow-md hover:shadow-lg transition-all duration-300 overflow-y-auto ${
+                    className={`col-start-1 row-start-1 relative w-full min-h-[270px] backface-hidden rotate-y-180 rounded-3xl ${srsTheme.backBorder} ${srsTheme.backBg} p-5 sm:p-7 flex flex-col justify-between text-center shadow-md hover:shadow-lg transition-all duration-300 ${
                       !activeFlashcardFlipped
                         ? 'opacity-0 invisible pointer-events-none'
                         : 'opacity-100 visible pointer-events-auto'
                     }`}
                   >
-                    <span
-                      className={`absolute top-3.5 left-4 rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-bold shadow-2xs dark:bg-slate-800 ${srsTheme.tagText}`}
-                    >
-                      Mặt sau (Nghĩa / Đáp án)
-                    </span>
-
-                    <span className="absolute top-3.5 right-4 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200">
-                      <RotateCw className="h-3.5 w-3.5" />
-                      Bấm để quay lại
-                    </span>
-
-                    <div className="mt-4 max-w-lg space-y-3 w-full">
-                      <div
-                        lang={activeTtsLang || undefined}
-                        className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span
+                        className={`rounded-lg bg-white/95 px-2.5 py-1 text-[11px] font-bold shadow-2xs dark:bg-slate-800 ${srsTheme.tagText}`}
                       >
-                        {currentCard.keyword.term}
-                      </div>
+                        Mặt sau (Nghĩa / Đáp án)
+                      </span>
 
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        <span className="text-2xl sm:text-3xl font-black text-brand-700 dark:text-brand-300">
-                          {currentCard.keyword.meaning}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakTextWithTts(
-                              currentCard.keyword.meaning,
-                              'vi-VN',
-                              false
-                            );
-                          }}
-                          title="Nghe đọc nghĩa tiếng Việt (vi-VN)"
-                          className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 active:scale-95 dark:bg-brand-950 dark:text-brand-300 transition"
-                        >
-                          <Volume2 className="h-3.5 w-3.5" />
-                          <span>Đọc nghĩa</span>
-                        </button>
-                      </div>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200">
+                        <RotateCw className="h-3.5 w-3.5" />
+                        Bấm để quay lại
+                      </span>
+                    </div>
 
-                      {currentCard.keyword.example &&
-                        (() => {
-                          const exampleTtsLang = detectTextTtsLang(
-                            currentCard.keyword.example,
-                            activeTtsLang
-                          );
-                          const isExampleVi = isVietnameseText(
-                            currentCard.keyword.example
-                          );
+                    {(() => {
+                      const backImageUrl = normalizeFlashcardImageUrl(
+                        currentCard.keyword.imageUrl
+                      );
+                      const showBackImage =
+                        Boolean(backImageUrl) && !brokenImageUrls[backImageUrl];
 
-                          return (
-                            <div className="rounded-2xl bg-white/90 p-3.5 text-xs sm:text-sm text-slate-700 border border-slate-200/80 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 shadow-2xs text-left">
-                              <strong>Ví dụ / Ghi chú:</strong>{' '}
-                              {currentCard.keyword.example}
-                              {exampleTtsLang && (
+                      return (
+                        <div className="my-auto py-2 max-w-lg mx-auto space-y-3 w-full">
+                          {showBackImage ? (
+                            <div className="flex flex-col sm:flex-row items-center justify-center gap-4 text-center sm:text-left">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setZoomedImage({
+                                    url: backImageUrl,
+                                    term: currentCard.keyword.term,
+                                    meaning: currentCard.keyword.meaning,
+                                  });
+                                }}
+                                title="Bấm để phóng to ảnh minh họa"
+                                className="group relative h-24 w-24 sm:h-28 sm:w-28 shrink-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-xs hover:scale-[1.03] transition dark:border-slate-700"
+                              >
+                                <img
+                                  src={backImageUrl}
+                                  alt={currentCard.keyword.meaning}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenImageUrls((prev) => ({
+                                      ...prev,
+                                      [backImageUrl]: true,
+                                    }))
+                                  }
+                                  className="h-full w-full object-contain"
+                                />
+                                <span className="absolute bottom-1 right-1 inline-flex items-center justify-center rounded-md bg-slate-900/75 p-1 text-white opacity-85 group-hover:opacity-100">
+                                  <ZoomIn className="h-3 w-3" />
+                                </span>
+                              </button>
+
+                              <div className="min-w-0 space-y-1.5">
+                                <div
+                                  lang={activeTtsLang || undefined}
+                                  className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+                                >
+                                  {currentCard.keyword.term}
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                                  <span className="text-2xl sm:text-3xl font-black text-brand-700 dark:text-brand-300">
+                                    {currentCard.keyword.meaning}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      speakTextWithTts(
+                                        currentCard.keyword.meaning,
+                                        'vi-VN',
+                                        false
+                                      );
+                                    }}
+                                    title="Nghe đọc nghĩa tiếng Việt (vi-VN)"
+                                    className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 active:scale-95 dark:bg-brand-950 dark:text-brand-300 transition"
+                                  >
+                                    <Volume2 className="h-3.5 w-3.5" />
+                                    <span>Đọc nghĩa</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div
+                                lang={activeTtsLang || undefined}
+                                className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+                              >
+                                {currentCard.keyword.term}
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <span className="text-2xl sm:text-3xl font-black text-brand-700 dark:text-brand-300">
+                                  {currentCard.keyword.meaning}
+                                </span>
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     speakTextWithTts(
-                                      currentCard.keyword.example,
-                                      exampleTtsLang,
+                                      currentCard.keyword.meaning,
+                                      'vi-VN',
                                       false
                                     );
                                   }}
-                                  className="ml-2 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline active:scale-95 dark:text-brand-400"
+                                  title="Nghe đọc nghĩa tiếng Việt (vi-VN)"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-brand-100 px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-200 active:scale-95 dark:bg-brand-950 dark:text-brand-300 transition"
                                 >
                                   <Volume2 className="h-3.5 w-3.5" />
-                                  {isExampleVi
-                                    ? 'Đọc ghi chú'
-                                    : `Đọc câu (${exampleTtsLang})`}
+                                  <span>Đọc nghĩa</span>
                                 </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-                    </div>
+                              </div>
+                            </>
+                          )}
+
+                          {currentCard.keyword.example &&
+                            (() => {
+                              const exampleTtsLang = detectTextTtsLang(
+                                currentCard.keyword.example,
+                                activeTtsLang
+                              );
+                              const isExampleVi = isVietnameseText(
+                                currentCard.keyword.example
+                              );
+
+                              return (
+                                <div className="rounded-2xl bg-white/90 p-3.5 text-xs sm:text-sm text-slate-700 border border-slate-200/80 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 shadow-2xs text-left">
+                                  <strong>Ví dụ / Ghi chú:</strong>{' '}
+                                  {currentCard.keyword.example}
+                                  {exampleTtsLang && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        speakTextWithTts(
+                                          currentCard.keyword.example,
+                                          exampleTtsLang,
+                                          false
+                                        );
+                                      }}
+                                      className="ml-2 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline active:scale-95 dark:text-brand-400"
+                                    >
+                                      <Volume2 className="h-3.5 w-3.5" />
+                                      {isExampleVi
+                                        ? 'Đọc ghi chú'
+                                        : `Đọc câu (${exampleTtsLang})`}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -2402,6 +2509,51 @@ export function FlashcardStudyModal({
           </div>
         )}
       </div>
+
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoomedImage(null);
+          }}
+        >
+          <div
+            className="w-full max-w-xs rounded-3xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-slate-900 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  {zoomedImage.term}
+                </div>
+                <div className="text-xs font-semibold text-brand-700 dark:text-brand-400 truncate">
+                  {zoomedImage.meaning}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoomedImage(null);
+                }}
+                aria-label="Đóng xem ảnh lớn"
+                className="rounded-xl border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex h-60 w-full items-center justify-center rounded-2xl border border-slate-200 bg-white p-3">
+              <img
+                src={zoomedImage.url}
+                alt={zoomedImage.meaning}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </ModalDialog>
   );
 }
