@@ -427,7 +427,7 @@ export function CurriculumImageReviewModal({
       onClose={() => {
         if (!saving) onClose();
       }}
-      closedBy={saving ? 'none' : 'any'}
+      closedBy={saving ? 'none' : 'closerequest'}
       ariaLabel={`Duyệt ảnh nhanh: ${subject}`}
       className="max-w-5xl"
     >

@@ -103,7 +103,7 @@ export function CurriculumResourcesModal({
     <ModalDialog
       open={open}
       onClose={onClose}
-      closedBy={saving ? 'none' : 'any'}
+      closedBy={saving ? 'none' : 'closerequest'}
       ariaLabel={`Tài liệu giáo trình ${subject}`}
       className="max-w-xl"
     >

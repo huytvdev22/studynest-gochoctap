@@ -25,8 +25,13 @@ export function PullToRefresh({ children, onRefresh }: PullToRefreshProps) {
     const getScrollTop = () =>
       window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
 
+    const hasOpenDialog = (): boolean =>
+      Boolean(
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')
+      );
+
     const isInsideScrollableModal = (target: EventTarget | null): boolean => {
-      if (!target || !(target instanceof HTMLElement)) return false;
+      if (!target || !(target instanceof Element)) return false;
       return Boolean(
         target.closest(
           'dialog, [role="dialog"], [data-modal], .modal-scroll-area, [data-prevent-pull-to-refresh="true"]'
@@ -40,8 +45,13 @@ export function PullToRefresh({ children, onRefresh }: PullToRefreshProps) {
     };
 
     const handleTouchStart = (e: TouchEvent) => {
-      // Chỉ bắt đầu kéo nếu đang ở đỉnh trang, không ở trong modal và không đang làm mới
-      if (getScrollTop() <= 2 && !isRefreshingRef.current && !isInsideScrollableModal(e.target)) {
+      // Chỉ bắt đầu kéo nếu đang ở đỉnh trang, không có modal nào mở, không ở trong modal và không đang làm mới
+      if (
+        getScrollTop() <= 2 &&
+        !isRefreshingRef.current &&
+        !hasOpenDialog() &&
+        !isInsideScrollableModal(e.target)
+      ) {
         startYRef.current = e.touches[0].clientY;
         startXRef.current = e.touches[0].clientX;
         isPullingRef.current = true;
@@ -52,6 +62,12 @@ export function PullToRefresh({ children, onRefresh }: PullToRefreshProps) {
 
     const handleTouchMove = (e: TouchEvent) => {
       if (!isPullingRef.current || isRefreshingRef.current) return;
+
+      if (hasOpenDialog() || isInsideScrollableModal(e.target)) {
+        isPullingRef.current = false;
+        updatePullDistance(0);
+        return;
+      }
 
       const currentY = e.touches[0].clientY;
       const currentX = e.touches[0].clientX;

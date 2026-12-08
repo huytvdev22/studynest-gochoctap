@@ -102,13 +102,21 @@
   }
 }
 
+html:has(dialog:modal),
+body:has(dialog:modal) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 dialog:modal {
   overscroll-behavior: contain;
 }
 
 dialog::backdrop {
   overflow: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
+  cursor: default;
+  user-select: none;
   background-color: rgb(2 6 23 / 0.62);
   backdrop-filter: blur(2px);
 }

@@ -923,7 +923,7 @@ export function SchedulePage() {
         <ModalDialog
           open={true}
           onClose={() => setActiveCell(null)}
-          closedBy="any"
+          closedBy="closerequest"
           ariaLabel={
             activeCell.existingItem
               ? 'Chỉnh sửa tiết học'

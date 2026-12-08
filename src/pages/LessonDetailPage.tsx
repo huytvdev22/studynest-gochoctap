@@ -1716,7 +1716,7 @@ export function LessonDetailPage() {
         <ModalDialog
           open={true}
           onClose={() => setLightboxCard(null)}
-          closedBy="any"
+          closedBy="closerequest"
           ariaLabel={`Xem ảnh minh họa: ${lightboxCard.term}`}
           className="max-w-sm"
         >
@@ -1757,7 +1757,7 @@ export function LessonDetailPage() {
           onClose={() => {
             if (!deleting) setShowDeleteConfirm(false);
           }}
-          closedBy={deleting ? 'none' : 'any'}
+          closedBy={deleting ? 'none' : 'closerequest'}
           ariaLabel="Xác nhận xóa bài học"
           className="max-w-md"
         >

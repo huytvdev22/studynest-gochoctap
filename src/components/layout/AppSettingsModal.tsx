@@ -70,7 +70,7 @@ export function AppSettingsModal({
     <ModalDialog
       open={isOpen}
       onClose={onClose}
-      closedBy="any"
+      closedBy="closerequest"
       ariaLabel="Cài đặt & Cập nhật ứng dụng"
       className="max-w-lg"
     >

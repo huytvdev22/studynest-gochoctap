@@ -228,7 +228,7 @@ export function SubmissionDetailModal({
     <ModalDialog
       open={true}
       onClose={onClose}
-      closedBy="any"
+      closedBy="closerequest"
       ariaLabel={`Chi tiết bài nộp: ${record.studentName}`}
       className="max-w-3xl"
     >

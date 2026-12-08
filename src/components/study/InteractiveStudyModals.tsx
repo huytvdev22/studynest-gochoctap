@@ -468,6 +468,7 @@ export function FlashcardStudyModal({
 
   // Giai đoạn 4: Hoàn thành & Lưu
   const [saving, setSaving] = useState<boolean>(false);
+  const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
 
   // Đồng hồ tập trung chống sao nhãng (thích ứng theo mức nhớ SRS)
   const [timerEnabled, setTimerEnabled] = useState<boolean>(true);
@@ -1129,6 +1130,7 @@ export function FlashcardStudyModal({
   const handleRestartSession = () => {
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
     if (matchErrorTimerRef.current) clearTimeout(matchErrorTimerRef.current);
+    setConfirmExitOpen(false);
     const freshPlan = buildVerificationPlan({
       cards,
       srsStates,
@@ -1180,6 +1182,7 @@ export function FlashcardStudyModal({
   };
 
   const handleCompleteSession = async () => {
+    setConfirmExitOpen(false);
     setSaving(true);
     try {
       const updatedSrsPatch: Record<string, SrsCardProgress> = {};
@@ -1242,6 +1245,25 @@ export function FlashcardStudyModal({
     (o) => !o.hadMistake
   ).length;
 
+  const hasInProgressSession =
+    phase !== 'finished' &&
+    (Object.keys(flashcardChoices).length > 0 ||
+      matchedKeysOnBoard.length > 0 ||
+      completedMatchKeys.length > 0 ||
+      Object.keys(quizAnswers).length > 0 ||
+      currentIndex > 0 ||
+      boardIndex > 0 ||
+      quizIndex > 0);
+
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (hasInProgressSession) {
+      setConfirmExitOpen(true);
+      return;
+    }
+    handleClose();
+  };
+
   const activeFlashcardFlipped = isReferencePreview ? refFlipped : flipped;
   const activeFlashcardIdx = isReferencePreview ? refIndex : currentIndex;
 
@@ -1249,11 +1271,14 @@ export function FlashcardStudyModal({
     <ModalDialog
       open={true}
       onClose={handleClose}
-      closedBy="closerequest"
+      closedBy={saving || hasInProgressSession ? 'none' : 'closerequest'}
       ariaLabel={title}
       className="max-w-2xl"
     >
-      <div className="w-full rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div
+        data-prevent-pull-to-refresh="true"
+        className="w-full overscroll-contain rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
           <div className="min-w-0">
@@ -1418,14 +1443,40 @@ export function FlashcardStudyModal({
 
             <button
               type="button"
-              onClick={handleClose}
+              onClick={handleRequestClose}
+              disabled={saving}
               aria-label="Đóng"
-              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 active:scale-95 dark:hover:bg-slate-800"
+              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-50 active:scale-95 dark:hover:bg-slate-800"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
         </div>
+
+        {confirmExitOpen && hasInProgressSession && (
+          <div className="mt-3 rounded-2xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 dark:border-amber-800 dark:bg-amber-950/55 dark:text-amber-200">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              Em đang học dở phiên Flashcard. Thoát bây giờ sẽ mất tiến độ chưa lưu.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmExitOpen(false)}
+                className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-amber-700 active:scale-95 transition"
+              >
+                Tiếp tục học
+              </button>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 transition"
+              >
+                Vẫn thoát
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Thanh chuyển 2 chế độ to rõ (Lật thẻ Flashcard <-> Kiểm chứng trí nhớ) */}
         {phase !== 'finished' && (hasMatching || hasQuiz || resolvedMode === 'verify') && (
@@ -2807,6 +2858,7 @@ export function QuizTakeModal({
   const [showAllReview, setShowAllReview] = useState<boolean>(false);
   const [isEvaluated, setIsEvaluated] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savedAttemptsInSession, setSavedAttemptsInSession] = useState<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -2859,6 +2911,7 @@ export function QuizTakeModal({
   const effectiveTtsLang = inferDefaultTtsLang(subject, ttsLang);
 
   const answeredCount = Object.keys(selectedAnswers).length;
+  const hasInProgressAnswers = !isEvaluated && answeredCount > 0;
   const isAllAnswered =
     answeredCount === questions.length && questions.length > 0;
   const remainingCount = Math.max(0, questions.length - answeredCount);
@@ -2913,6 +2966,7 @@ export function QuizTakeModal({
     const clamped = Math.max(0, Math.min(questions.length - 1, nextIdx));
     if (clamped === safeQuestionIdx) return;
     playCardNavigateSound();
+    setConfirmExitOpen(false);
     setQuizSlideDir(clamped > safeQuestionIdx ? 'next' : 'prev');
     setCurrentQuestionIdx(clamped);
     setIdleSeconds(0);
@@ -2928,6 +2982,7 @@ export function QuizTakeModal({
       srsStates,
       todayStr,
     });
+    setConfirmExitOpen(false);
     setSelectedAnswers({});
     setCurrentQuestionIdx(0);
     setQuizSlideDir(null);
@@ -2956,6 +3011,15 @@ export function QuizTakeModal({
     }
   };
 
+  const handleRequestClose = () => {
+    if (submitting) return;
+    if (hasInProgressAnswers) {
+      setConfirmExitOpen(true);
+      return;
+    }
+    onClose();
+  };
+
   const handleEvaluateAndSubmit = async (options?: {
     allowIncomplete?: boolean;
     timedOut?: boolean;
@@ -2963,6 +3027,7 @@ export function QuizTakeModal({
     const allowIncomplete = Boolean(options?.allowIncomplete);
     const timedOutSubmission = Boolean(options?.timedOut);
     if ((!allowIncomplete && !isAllAnswered) || submitting) return;
+    setConfirmExitOpen(false);
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -3080,12 +3145,13 @@ export function QuizTakeModal({
     <ModalDialog
       open={true}
       onClose={onClose}
-      closedBy={submitting ? 'none' : 'any'}
+      closedBy={submitting || hasInProgressAnswers ? 'none' : 'closerequest'}
       ariaLabel={title}
       className="max-w-3xl"
     >
       <div
-        className={`relative flex flex-col w-full max-h-[90dvh] rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden ${getUrgencyFrameClass(
+        data-prevent-pull-to-refresh="true"
+        className={`relative flex flex-col w-full max-h-[90dvh] overscroll-contain rounded-3xl bg-white shadow-2xl border border-slate-200 dark:border-slate-800 dark:bg-slate-900 overflow-hidden ${getUrgencyFrameClass(
           quizUrgency,
           timerEnabled && !isEvaluated,
           timerPaused
@@ -3197,7 +3263,7 @@ export function QuizTakeModal({
 
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleRequestClose}
                   disabled={submitting}
                   aria-label="Đóng bài trắc nghiệm"
                   className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800 transition"
@@ -3240,6 +3306,31 @@ export function QuizTakeModal({
                 </div>
               )}
 
+            {confirmExitOpen && hasInProgressAnswers && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2 dark:border-amber-800 dark:bg-amber-950/55 dark:text-amber-200">
+                <span className="inline-flex items-center gap-1.5 font-bold">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  Em đang làm dở {answeredCount}/{questions.length} câu. Thoát bây giờ sẽ mất các đáp án đã chọn.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmExitOpen(false)}
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-extrabold text-white hover:bg-amber-700 active:scale-95 transition"
+                  >
+                    Tiếp tục làm bài
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200 transition"
+                  >
+                    Vẫn thoát
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Thanh tiến độ trực quan mỏng ở mép dưới Header */}
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-200/60 dark:bg-slate-800">
               <div
@@ -3254,7 +3345,8 @@ export function QuizTakeModal({
           {/* Vùng cuộn nội dung câu hỏi */}
           <div
             ref={scrollContainerRef}
-            className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 py-5 space-y-5"
+            data-prevent-pull-to-refresh="true"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 space-y-5"
           >
             {/* Banner kết quả khi đã nộp & chấm điểm */}
             {isEvaluated && (
@@ -3489,6 +3581,7 @@ export function QuizTakeModal({
                               disabled={isEvaluated || isTimedOut}
                               onClick={() => {
                                 playCardSelectSound();
+                                setConfirmExitOpen(false);
                                 setIdleSeconds(0);
                                 setSelectedAnswers((prev) => ({
                                   ...prev,
