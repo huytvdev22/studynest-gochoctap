@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -21,7 +21,6 @@ import {
   buildCurriculumImageReviewItems,
   cleanLessonKeywordForStorage,
   fetchEnglishWordImageSuggestions,
-  fetchImageSuggestionsForTerms,
   normalizeFlashcardImageUrl,
   type CurriculumImageReviewItem,
   type CurriculumImageReviewStatus,
@@ -70,6 +69,16 @@ export function CurriculumImageReviewModal({
   const [saving, setSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+
+  const mountedRef = useRef<boolean>(true);
+  const requestedTermsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const allItems = useMemo(
     () => buildCurriculumImageReviewItems(lessons, subject),
@@ -180,47 +189,54 @@ export function CurriculumImageReviewModal({
     return filteredItems.slice(start, start + PAGE_SIZE);
   }, [filteredItems, safePage]);
 
-  // Tự động nạp gợi ý ảnh cuốn chiếu cho 10 thẻ ở đợt hiện tại
+  // Tự động nạp gợi ý ảnh cuốn chiếu cho 10 thẻ ở đợt hiện tại (từng từ xong là hiển thị ngay)
   useEffect(() => {
     const termsToFetch = Array.from(
       new Set(
         pageItems
-          .filter((item) => {
-            const key = item.keyword.term.trim().toLowerCase();
-            return Boolean(key) && !fetchedTerms[key] && !loadingTerms[key];
-          })
           .map((item) => item.keyword.term.trim().toLowerCase())
+          .filter((key) => Boolean(key) && !requestedTermsRef.current.has(key))
       )
     );
 
     if (termsToFetch.length === 0) return;
 
-    let cancelled = false;
+    for (const t of termsToFetch) {
+      requestedTermsRef.current.add(t);
+    }
+
     setLoadingTerms((prev) => {
       const next = { ...prev };
       for (const t of termsToFetch) next[t] = true;
       return next;
     });
 
-    void fetchImageSuggestionsForTerms(termsToFetch, 4).then((loaded) => {
-      if (cancelled) return;
-      setSuggestionsByTerm((prev) => ({ ...prev, ...loaded }));
-      setFetchedTerms((prev) => {
-        const next = { ...prev };
-        for (const t of termsToFetch) next[t] = true;
-        return next;
-      });
-      setLoadingTerms((prev) => {
-        const next = { ...prev };
-        for (const t of termsToFetch) next[t] = false;
-        return next;
-      });
-    });
-
-    return () => {
-      cancelled = true;
+    const runBatch = async () => {
+      const concurrency = 4;
+      for (let i = 0; i < termsToFetch.length; i += concurrency) {
+        const chunk = termsToFetch.slice(i, i + concurrency);
+        await Promise.all(
+          chunk.map(async (termKey) => {
+            try {
+              const candidates = await fetchEnglishWordImageSuggestions(termKey);
+              if (!mountedRef.current) return;
+              setSuggestionsByTerm((prev) => ({
+                ...prev,
+                [termKey]: candidates,
+              }));
+              setFetchedTerms((prev) => ({ ...prev, [termKey]: true }));
+            } finally {
+              if (mountedRef.current) {
+                setLoadingTerms((prev) => ({ ...prev, [termKey]: false }));
+              }
+            }
+          })
+        );
+      }
     };
-  }, [pageItems, fetchedTerms, loadingTerms]);
+
+    void runBatch();
+  }, [pageItems]);
 
   const handleRequestSingleSuggestions = async (
     cardTerm: string,
@@ -230,9 +246,11 @@ export function CurriculumImageReviewModal({
     const searchWord = (customQuery || cardTerm).trim().toLowerCase();
     if (!termKey || !searchWord) return;
 
+    requestedTermsRef.current.add(termKey);
     setLoadingTerms((prev) => ({ ...prev, [termKey]: true }));
     try {
       const candidates = await fetchEnglishWordImageSuggestions(searchWord);
+      if (!mountedRef.current) return;
       setSuggestionsByTerm((prev) => {
         const existing = customQuery ? prev[termKey] || [] : [];
         const seen = new Set<string>();
@@ -247,7 +265,9 @@ export function CurriculumImageReviewModal({
       });
       setFetchedTerms((prev) => ({ ...prev, [termKey]: true }));
     } finally {
-      setLoadingTerms((prev) => ({ ...prev, [termKey]: false }));
+      if (mountedRef.current) {
+        setLoadingTerms((prev) => ({ ...prev, [termKey]: false }));
+      }
     }
   };
 
