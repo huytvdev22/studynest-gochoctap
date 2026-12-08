@@ -233,7 +233,7 @@ export function LessonsPage() {
           listLessons(studyClass.id, role),
           listClassMembers(studyClass.id),
           listAssignments(studyClass.id, user.uid, role),
-          listLearningRecords(studyClass.id, user.uid, role, 100),
+          listLearningRecords(studyClass.id, user.uid, role, 250),
           listCurriculumMetadata(studyClass.id),
         ]);
         setLessons(les);
@@ -3160,7 +3160,7 @@ export function LessonsPage() {
                 }
               }
               if (isStudent && !isQuizConfirmed) {
-                await submitStudentCompletion({
+                const savedRecord = await submitStudentCompletion({
                   classId: studyClass.id,
                   studentUid: user.uid,
                   studentName: user.displayName,
@@ -3175,6 +3175,10 @@ export function LessonsPage() {
                   selectedAnswers,
                   srsStates: updatedSrsPatch,
                 });
+                setRecords((prev) => [
+                  savedRecord,
+                  ...prev.filter((r) => r.id !== savedRecord.id),
+                ]);
               }
               await loadData({ silent: true });
             }}

@@ -111,7 +111,7 @@ export function SessionsAndTasksPage() {
       try {
         const [asg, rec, les, mems, scheds, exs] = await Promise.all([
           listAssignments(studyClass.id, user.uid, role),
-          listLearningRecords(studyClass.id, user.uid, role, 120),
+          listLearningRecords(studyClass.id, user.uid, role, 250),
           listLessons(studyClass.id, role),
           listClassMembers(studyClass.id),
           listSchedules(studyClass.id),
@@ -575,7 +575,7 @@ export function SessionsAndTasksPage() {
                 }
               }
               if (isStudent && !isQuizConfirmed) {
-                await submitStudentCompletion({
+                const savedRecord = await submitStudentCompletion({
                   classId: studyClass.id,
                   studentUid: user.uid,
                   studentName: user.displayName,
@@ -590,6 +590,10 @@ export function SessionsAndTasksPage() {
                   selectedAnswers,
                   srsStates: updatedSrsPatch,
                 });
+                setRecords((prev) => [
+                  savedRecord,
+                  ...prev.filter((r) => r.id !== savedRecord.id),
+                ]);
               }
               await loadAll({ silent: true });
             }}

@@ -133,7 +133,7 @@ export function ClassDashboardPage() {
       try {
         const [asg, rec, les, sch, exc, srs, mems] = await Promise.all([
           listAssignments(studyClass.id, user.uid, role),
-          listLearningRecords(studyClass.id, user.uid, role, 80),
+          listLearningRecords(studyClass.id, user.uid, role, 250),
           listLessons(studyClass.id, role),
           listSchedules(studyClass.id),
           listScheduleExceptions(studyClass.id),
@@ -1441,7 +1441,7 @@ export function ClassDashboardPage() {
                   }
                 }
                 if (!isQuizConfirmed) {
-                  await submitStudentCompletion({
+                  const savedRecord = await submitStudentCompletion({
                     classId: studyClass.id,
                     studentUid: user.uid,
                     studentName: user.displayName,
@@ -1456,6 +1456,10 @@ export function ClassDashboardPage() {
                     selectedAnswers,
                     srsStates: updatedSrsPatch,
                   });
+                  setRecords((prev) => [
+                    savedRecord,
+                    ...prev.filter((r) => r.id !== savedRecord.id),
+                  ]);
                 }
                 await loadDashboardData({ silent: true });
               }}

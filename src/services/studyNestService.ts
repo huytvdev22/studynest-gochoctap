@@ -1322,7 +1322,7 @@ export async function listLearningRecords(
   classId: string,
   viewerUid: string,
   viewerRole: ClassRole,
-  maxRecords = 60
+  maxRecords = 250
 ): Promise<LearningRecord[]> {
   if (!isFirebaseConfigured) {
     const state = loadDemoState();
@@ -1340,15 +1340,34 @@ export async function listLearningRecords(
 
   const { db } = getFirebaseServices();
   const ref = collection(db, 'classes', classId, 'learningRecords');
-  const q =
+  const buildOrderedQuery = () =>
     viewerRole === 'student'
       ? query(
           ref,
           where('studentUid', '==', viewerUid),
+          orderBy('date', 'desc'),
           limit(maxRecords + 5)
         )
-      : query(ref, limit(maxRecords + 5));
-  const snap = await getDocs(q);
+      : query(ref, orderBy('date', 'desc'), limit(maxRecords + 5));
+
+  const buildFallbackQuery = () => {
+    const fallbackLimit = Math.max(maxRecords * 3, 500);
+    return viewerRole === 'student'
+      ? query(ref, where('studentUid', '==', viewerUid), limit(fallbackLimit))
+      : query(ref, limit(fallbackLimit));
+  };
+
+  let snap;
+  try {
+    snap = await getDocs(buildOrderedQuery());
+  } catch (err) {
+    console.warn(
+      'Truy vấn listLearningRecords theo ngày thất bại, chuyển sang fallback sắp xếp client:',
+      err
+    );
+    snap = await getDocs(buildFallbackQuery());
+  }
+
   return snap.docs
     .map((d) => d.data() as LearningRecord)
     .filter((r) => !r.id.startsWith('srs_'))
