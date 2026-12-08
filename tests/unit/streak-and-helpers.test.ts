@@ -86,6 +86,10 @@ import {
   getTimerUrgencyLevel,
 } from '@/lib/studyTimer';
 import {
+  buildApprovedImageMapByTerm,
+  buildCurriculumImageReviewItems,
+  cleanLessonKeywordForStorage,
+  countPendingCurriculumImages,
   extractFallbackKeywordsFromPhrase,
   isSingleEnglishWordEligibleForImage,
   normalizeFlashcardImageUrl,
@@ -1939,6 +1943,129 @@ describe('Flashcard Image Suggestions & Eligibility', () => {
       'red',
     ]);
     expect(extractFallbackKeywordsFromPhrase('What is it?')).toEqual([]);
+  });
+
+  it('tổng hợp trạm duyệt ảnh giáo trình, phân loại pending/approved/skipped và chuẩn hóa lưu Firestore', () => {
+    const now = Timestamp.now();
+    const mockLessons: Lesson[] = [
+      {
+        id: 'les_1',
+        classId: 'cls_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 2',
+        ttsLang: 'en-US',
+        title: 'Lesson 2',
+        goal: '',
+        explanation: '',
+        resourceUrl: '',
+        status: 'published',
+        createdBy: 'u1',
+        createdAt: now,
+        updatedAt: now,
+        keywords: [
+          {
+            term: 'eraser',
+            meaning: 'cục tẩy',
+            example: '',
+            cardType: 'vocab',
+          },
+          {
+            term: 'apple',
+            meaning: 'quả táo',
+            example: '',
+            cardType: 'vocab',
+            imageUrl: 'https://static.arasaac.org/pictograms/2462/2462_300.png',
+          },
+        ],
+      },
+      {
+        id: 'les_2',
+        classId: 'cls_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        title: 'Lesson 1',
+        goal: '',
+        explanation: '',
+        resourceUrl: '',
+        status: 'published',
+        createdBy: 'u1',
+        createdAt: now,
+        updatedAt: now,
+        keywords: [
+          {
+            term: 'the',
+            meaning: 'mạo từ',
+            example: '',
+            cardType: 'vocab',
+          },
+          {
+            term: 'watch',
+            meaning: 'đồng hồ',
+            example: '',
+            cardType: 'vocab',
+            imageSkipped: true,
+          },
+          {
+            term: 'What is it?',
+            meaning: 'Đó là gì?',
+            example: '',
+            cardType: 'sentence',
+          },
+        ],
+      },
+    ];
+
+    const approvedMap = buildApprovedImageMapByTerm(mockLessons);
+    expect(approvedMap).toEqual({
+      apple: 'https://static.arasaac.org/pictograms/2462/2462_300.png',
+    });
+
+    const items = buildCurriculumImageReviewItems(mockLessons, 'Everybody Up 1');
+    expect(items).toHaveLength(5);
+    // Sắp xếp Unit 1 trước Unit 2
+    expect(items[0].unitTitle).toBe('Unit 1');
+    expect(items.find((i) => i.keyword.term === 'apple')?.reviewStatus).toBe(
+      'approved'
+    );
+    expect(items.find((i) => i.keyword.term === 'watch')?.reviewStatus).toBe(
+      'skipped'
+    );
+    expect(items.find((i) => i.keyword.term === 'eraser')?.reviewStatus).toBe(
+      'pending'
+    );
+
+    // Chỉ đếm 1 thẻ 1 từ hợp lệ đang pending là 'eraser' ('the' là stop-word, 'What is it?' là sentence, 'watch' đã skipped)
+    expect(countPendingCurriculumImages(mockLessons, 'Everybody Up 1')).toBe(1);
+
+    // Kiểm tra cleanLessonKeywordForStorage không bao giờ tạo undefined
+    const cleanedWithImg = cleanLessonKeywordForStorage(
+      {
+        term: ' apple ',
+        meaning: ' quả táo ',
+        example: '',
+        imageUrl: 'https://static.arasaac.org/pictograms/2462/2462_300.png',
+        imageSkipped: true,
+      },
+      'en-US'
+    );
+    expect(cleanedWithImg.imageUrl).toBe(
+      'https://static.arasaac.org/pictograms/2462/2462_300.png'
+    );
+    expect('imageSkipped' in cleanedWithImg).toBe(false);
+
+    const cleanedSkipped = cleanLessonKeywordForStorage(
+      {
+        term: 'watch',
+        meaning: 'đồng hồ',
+        example: '',
+        imageUrl: 'javascript:bad()',
+        imageSkipped: true,
+      },
+      'en-US'
+    );
+    expect('imageUrl' in cleanedSkipped).toBe(false);
+    expect(cleanedSkipped.imageSkipped).toBe(true);
   });
 });
 

@@ -1,10 +1,11 @@
-import type { LessonKeyword, SupportedTtsLang } from '@/types/domain';
+import type { Lesson, LessonKeyword, SupportedTtsLang } from '@/types/domain';
+import { inferDefaultTtsLang } from './studyAiAndSrs';
 
 export interface FlashcardImageCandidate {
   id: string;
   url: string;
-  source: 'arasaac' | 'wikipedia';
-  sourceLabel: string; // 'Tranh vẽ' | 'Ảnh thật'
+  source: 'reused' | 'arasaac' | 'wikipedia';
+  sourceLabel: string; // 'Đã dùng bài khác' | 'Tranh vẽ' | 'Ảnh thật'
   caption: string;
 }
 
@@ -494,4 +495,137 @@ export async function fetchImageSuggestionsForTerms(
   }
 
   return result;
+}
+
+export type CurriculumImageReviewStatus = 'pending' | 'approved' | 'skipped';
+
+export interface CurriculumImageReviewItem {
+  itemId: string; // `${lessonId}::${keywordIndex}`
+  lessonId: string;
+  lessonTitle: string;
+  unitTitle: string;
+  subject: string;
+  keywordIndex: number;
+  keyword: LessonKeyword;
+  ttsLang: SupportedTtsLang;
+  isSingleWord: boolean;
+  reviewStatus: CurriculumImageReviewStatus;
+}
+
+/**
+ * Chuẩn hóa một thẻ Flashcard trước khi lưu lên Firestore,
+ * tuyệt đối không giữ giá trị `undefined` trên các trường tùy chọn.
+ */
+export function cleanLessonKeywordForStorage(
+  kw: LessonKeyword,
+  fallbackTtsLang: SupportedTtsLang
+): LessonKeyword {
+  const cleanImageUrl = normalizeFlashcardImageUrl(kw.imageUrl);
+  const resolvedTtsLang =
+    kw.ttsLang !== undefined ? kw.ttsLang : fallbackTtsLang;
+
+  const cleaned: LessonKeyword = {
+    term: (kw.term || '').trim(),
+    pronunciation: (kw.pronunciation || '').trim(),
+    meaning: (kw.meaning || '').trim(),
+    example: (kw.example || '').trim(),
+    cardType: kw.cardType || 'vocab',
+    ttsLang: resolvedTtsLang,
+  };
+
+  if (cleanImageUrl) {
+    cleaned.imageUrl = cleanImageUrl;
+  } else if (kw.imageSkipped === true) {
+    cleaned.imageSkipped = true;
+  }
+
+  return cleaned;
+}
+
+/**
+ * Tổng hợp bản đồ URL ảnh đã được duyệt theo từng từ khóa tiếng Anh (viết thường)
+ * trong toàn lớp để gợi ý tái sử dụng cho các bài học khác bị trùng từ.
+ */
+export function buildApprovedImageMapByTerm(
+  lessons: Lesson[]
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const les of lessons) {
+    for (const kw of les.keywords || []) {
+      const termKey = (kw.term || '').trim().toLowerCase();
+      if (!termKey || map[termKey]) continue;
+      const safeUrl = normalizeFlashcardImageUrl(kw.imageUrl);
+      if (safeUrl) {
+        map[termKey] = safeUrl;
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Xây dựng danh sách phẳng toàn bộ thẻ tiếng Anh trong một giáo trình
+ * để phục vụ Trạm duyệt ảnh nhanh xuyên suốt các Unit.
+ */
+export function buildCurriculumImageReviewItems(
+  lessons: Lesson[],
+  subject: string
+): CurriculumImageReviewItem[] {
+  const normalizedTarget = subject.trim();
+  const items: CurriculumImageReviewItem[] = [];
+
+  for (const les of lessons) {
+    const lesSubject = (les.subject || '').trim() || 'Giáo trình chung';
+    if (lesSubject !== normalizedTarget) continue;
+
+    const lessonDefaultLang = inferDefaultTtsLang(lesSubject, les.ttsLang);
+    const unitTitle = (les.unitTitle || '').trim() || 'Chưa phân Unit';
+
+    (les.keywords || []).forEach((kw, keywordIndex) => {
+      if (!kw.term || !kw.term.trim()) return;
+      const cardLang =
+        kw.ttsLang !== undefined ? kw.ttsLang : lessonDefaultLang;
+      if (!cardLang.toLowerCase().startsWith('en')) return;
+
+      const safeUrl = normalizeFlashcardImageUrl(kw.imageUrl);
+      const reviewStatus: CurriculumImageReviewStatus = safeUrl
+        ? 'approved'
+        : kw.imageSkipped === true
+        ? 'skipped'
+        : 'pending';
+
+      items.push({
+        itemId: `${les.id}::${keywordIndex}`,
+        lessonId: les.id,
+        lessonTitle: les.title,
+        unitTitle,
+        subject: lesSubject,
+        keywordIndex,
+        keyword: kw,
+        ttsLang: cardLang,
+        isSingleWord: isSingleEnglishWordEligibleForImage(kw, cardLang),
+        reviewStatus,
+      });
+    });
+  }
+
+  return items.sort((a, b) => {
+    const unitCmp = a.unitTitle.localeCompare(b.unitTitle, 'vi');
+    if (unitCmp !== 0) return unitCmp;
+    const lessonCmp = a.lessonTitle.localeCompare(b.lessonTitle, 'vi');
+    if (lessonCmp !== 0) return lessonCmp;
+    return a.keywordIndex - b.keywordIndex;
+  });
+}
+
+/**
+ * Đếm số thẻ tiếng Anh 1 từ đơn đang chờ duyệt ảnh trong một giáo trình.
+ */
+export function countPendingCurriculumImages(
+  lessons: Lesson[],
+  subject: string
+): number {
+  return buildCurriculumImageReviewItems(lessons, subject).filter(
+    (item) => item.isSingleWord && item.reviewStatus === 'pending'
+  ).length;
 }

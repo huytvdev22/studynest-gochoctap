@@ -70,6 +70,7 @@ import {
 } from '@/components/study/InteractiveStudyModals';
 import { FlashcardImagePicker } from '@/components/study/FlashcardImagePicker';
 import {
+  cleanLessonKeywordForStorage,
   fetchEnglishWordImageSuggestions,
   fetchImageSuggestionsForTerms,
   isSingleEnglishWordEligibleForImage,
@@ -334,18 +335,7 @@ export function LessonDetailPage() {
     }
 
     const cleanedKeywords: LessonKeyword[] = editKeywords
-      .map((k) => {
-        const cleanImageUrl = normalizeFlashcardImageUrl(k.imageUrl);
-        return {
-          term: k.term.trim(),
-          pronunciation: (k.pronunciation || '').trim(),
-          meaning: k.meaning.trim(),
-          example: k.example.trim(),
-          cardType: k.cardType || 'vocab',
-          ttsLang: editTtsLang,
-          ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
-        };
-      })
+      .map((k) => cleanLessonKeywordForStorage(k, editTtsLang))
       .filter((k) => k.term.length > 0 && k.meaning.length > 0);
 
     setSavingNote(true);
@@ -1177,13 +1167,33 @@ export function LessonDetailPage() {
                             eligible={cardEligible}
                             isEnglishDeck={isEnglishEditDeck}
                             selectedImageUrl={kw.imageUrl}
+                            isSkipped={Boolean(kw.imageSkipped)}
                             suggestions={editImageSuggestions[termKey]}
                             loading={Boolean(editImageLoading[termKey])}
                             hasFetched={Boolean(editImageFetched[termKey])}
                             onSelectImage={(url) =>
                               setEditKeywords((prev) =>
                                 prev.map((item, i) =>
-                                  i === index ? { ...item, imageUrl: url } : item
+                                  i === index
+                                    ? {
+                                        ...item,
+                                        imageUrl: url,
+                                        imageSkipped: false,
+                                      }
+                                    : item
+                                )
+                              )
+                            }
+                            onMarkSkipped={() =>
+                              setEditKeywords((prev) =>
+                                prev.map((item, i) =>
+                                  i === index
+                                    ? {
+                                        ...item,
+                                        imageUrl: '',
+                                        imageSkipped: true,
+                                      }
+                                    : item
                                 )
                               )
                             }
@@ -1391,7 +1401,8 @@ export function LessonDetailPage() {
                 const unreviewedImageCount = lesson.keywords.filter(
                   (kw) =>
                     isSingleEnglishWordEligibleForImage(kw, lessonTtsLang) &&
-                    !normalizeFlashcardImageUrl(kw.imageUrl)
+                    !normalizeFlashcardImageUrl(kw.imageUrl) &&
+                    kw.imageSkipped !== true
                 ).length;
 
                 if (unreviewedImageCount === 0) return null;

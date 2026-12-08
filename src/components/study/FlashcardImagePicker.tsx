@@ -19,10 +19,12 @@ interface FlashcardImagePickerProps {
   eligible: boolean;
   isEnglishDeck: boolean;
   selectedImageUrl?: string;
+  isSkipped?: boolean;
   suggestions?: FlashcardImageCandidate[];
   loading?: boolean;
   hasFetched?: boolean;
   onSelectImage: (url: string) => void;
+  onMarkSkipped?: () => void;
   onRequestSuggestions: (customQuery?: string) => Promise<void> | void;
 }
 
@@ -31,10 +33,12 @@ export function FlashcardImagePicker({
   eligible,
   isEnglishDeck,
   selectedImageUrl,
+  isSkipped = false,
   suggestions = [],
   loading = false,
   hasFetched = false,
   onSelectImage,
+  onMarkSkipped,
   onRequestSuggestions,
 }: FlashcardImagePickerProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -102,6 +106,11 @@ export function FlashcardImagePicker({
             <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
               <Check className="h-3 w-3" />
               Đã chọn ảnh
+            </span>
+          ) : isSkipped ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-200/80 px-2 py-0.5 font-bold text-slate-700 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200">
+              <ImageOff className="h-3 w-3" />
+              Đã bỏ qua (không dùng ảnh)
             </span>
           ) : !eligible ? (
             <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -278,7 +287,13 @@ export function FlashcardImagePicker({
                       <ImageOff className="h-5 w-5 text-slate-400" />
                     )}
                   </div>
-                  <span className="mt-1 text-xs font-bold leading-tight text-slate-800 dark:text-slate-100">
+                  <span
+                    className={`mt-1 text-xs font-bold leading-tight ${
+                      opt.source === 'reused'
+                        ? 'rounded-md bg-sky-100 px-1.5 py-0.5 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                        : 'text-slate-800 dark:text-slate-100'
+                    }`}
+                  >
                     {opt.sourceLabel}
                   </span>
                   <span className="w-full truncate text-xs leading-tight text-slate-500 dark:text-slate-400">
@@ -290,9 +305,17 @@ export function FlashcardImagePicker({
 
             <button
               type="button"
-              onClick={() => onSelectImage('')}
+              onClick={() => {
+                if (onMarkSkipped) {
+                  onMarkSkipped();
+                } else {
+                  onSelectImage('');
+                }
+              }}
               className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-2 text-center transition min-h-[96px] ${
-                !normalizedSelected
+                !normalizedSelected && isSkipped
+                  ? 'border-slate-500 bg-slate-100 dark:border-slate-500 dark:bg-slate-800'
+                  : !normalizedSelected
                   ? 'border-brand-500 bg-brand-50/50 dark:bg-brand-950/20'
                   : 'border-slate-300 bg-white hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900'
               }`}

@@ -128,6 +128,7 @@ export interface LessonKeyword {
   cardType?: 'vocab' | 'sentence' | 'concept';
   ttsLang?: SupportedTtsLang; // Mã ngôn ngữ đọc âm thanh (VD: 'en-US', 'zh-CN', '' nếu không bật loa)
   imageUrl?: string; // URL ảnh minh họa mặt sau đã được giáo viên duyệt (không upload)
+  imageSkipped?: boolean; // Đánh dấu giáo viên đã duyệt và chủ động không gắn ảnh
   // Nguồn gốc bài học khi ghép thẻ từ nhiều bài thành bộ Flashcard tự chọn trên Lịch
   sourceLessonId?: string;
   sourceSubject?: string;

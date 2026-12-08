@@ -958,6 +958,67 @@ export async function deleteLesson(
   await batch.commit();
 }
 
+/**
+ * Cập nhật hàng loạt mảng `keywords` cho nhiều bài học cùng lúc (phục vụ Trạm duyệt ảnh nhanh).
+ * Chỉ cập nhật trường `keywords` và `updatedAt`, giữ nguyên mọi dữ liệu và ghi chú khác.
+ */
+export async function updateLessonsKeywordsBatch(
+  classId: string,
+  updates: Array<{ lessonId: string; keywords: LessonKeyword[] }>
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  const sanitizeKeywordsList = (list: LessonKeyword[]): LessonKeyword[] =>
+    list.map((kw) => {
+      const item: LessonKeyword = {
+        term: (kw.term || '').trim(),
+        meaning: (kw.meaning || '').trim(),
+        example: (kw.example || '').trim(),
+        pronunciation: (kw.pronunciation || '').trim(),
+        cardType: kw.cardType || 'vocab',
+        ttsLang: kw.ttsLang || '',
+      };
+      if (typeof kw.imageUrl === 'string' && kw.imageUrl.trim()) {
+        item.imageUrl = kw.imageUrl.trim();
+      } else if (kw.imageSkipped === true) {
+        item.imageSkipped = true;
+      }
+      return item;
+    });
+
+  const now = Timestamp.now();
+
+  if (!isFirebaseConfigured) {
+    const state = loadDemoState();
+    if (!state.lessons[classId]) state.lessons[classId] = {};
+    for (const u of updates) {
+      const existing = state.lessons[classId][u.lessonId];
+      if (!existing) continue;
+      state.lessons[classId][u.lessonId] = {
+        ...existing,
+        keywords: sanitizeKeywordsList(u.keywords),
+        updatedAt: now,
+      };
+    }
+    saveDemoState(state);
+    return;
+  }
+
+  const { db } = getFirebaseServices();
+  const chunkSize = 400;
+  for (let i = 0; i < updates.length; i += chunkSize) {
+    const chunk = updates.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const u of chunk) {
+      batch.update(doc(db, 'classes', classId, 'lessons', u.lessonId), {
+        keywords: sanitizeKeywordsList(u.keywords),
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+  }
+}
+
 // ============================================================================
 // Curriculum Metadata & Reference Resources (Link tài liệu PDF / Drive...)
 // ============================================================================

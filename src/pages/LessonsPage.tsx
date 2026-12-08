@@ -89,7 +89,10 @@ import { EmptyState } from '@/components/ui/ThemeBadges';
 import { CurriculumResourcesModal } from '@/components/study/CurriculumResourcesModal';
 import { SubmissionDetailModal } from '@/components/study/SubmissionDetailModal';
 import { FlashcardImagePicker } from '@/components/study/FlashcardImagePicker';
+import { CurriculumImageReviewModal } from '@/components/study/CurriculumImageReviewModal';
 import {
+  cleanLessonKeywordForStorage,
+  countPendingCurriculumImages,
   fetchEnglishWordImageSuggestions,
   fetchImageSuggestionsForTerms,
   isSingleEnglishWordEligibleForImage,
@@ -116,6 +119,9 @@ export function LessonsPage() {
     CurriculumMetadata[]
   >([]);
   const [editingResourceSubject, setEditingResourceSubject] = useState<
+    string | null
+  >(null);
+  const [reviewingImagesSubject, setReviewingImagesSubject] = useState<
     string | null
   >(null);
   const [addingLessonId, setAddingLessonId] = useState<string | null>(null);
@@ -693,18 +699,7 @@ export function LessonsPage() {
     }
 
     const cleanedKeywords: LessonKeyword[] = keywords
-      .map((k) => {
-        const cleanImageUrl = normalizeFlashcardImageUrl(k.imageUrl);
-        return {
-          term: k.term.trim(),
-          pronunciation: (k.pronunciation || '').trim(),
-          meaning: k.meaning.trim(),
-          example: k.example.trim(),
-          cardType: k.cardType || 'vocab',
-          ttsLang,
-          ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
-        };
-      })
+      .map((k) => cleanLessonKeywordForStorage(k, ttsLang))
       .filter((k) => k.term.length > 0 && k.meaning.length > 0);
 
     setSaving(true);
@@ -1013,6 +1008,39 @@ export function LessonsPage() {
 
           {isInstructorOrOwner && (
             <div className="flex flex-wrap items-center gap-2">
+              {selectedCurriculum &&
+                (() => {
+                  const activeCurSummary = curriculumSummaries.find(
+                    (c) => c.subject === selectedCurriculum
+                  );
+                  const curTts =
+                    activeCurSummary?.ttsLang ||
+                    inferDefaultTtsLang(selectedCurriculum);
+                  if (!curTts.toLowerCase().startsWith('en')) return null;
+                  const pendingCount = countPendingCurriculumImages(
+                    lessons,
+                    selectedCurriculum
+                  );
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReviewingImagesSubject(selectedCurriculum)
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold shadow-xs transition ${
+                        pendingCount > 0
+                          ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                      {pendingCount > 0
+                        ? `Duyệt ảnh nhanh (${pendingCount})`
+                        : 'Duyệt ảnh nhanh'}
+                    </button>
+                  );
+                })()}
+
               <button
                 type="button"
                 onClick={() => openCreateLessonModal()}
@@ -1460,6 +1488,32 @@ export function LessonsPage() {
                       )}
                       {isInstructorOrOwner && (
                         <>
+                          {cur.ttsLang.toLowerCase().startsWith('en') &&
+                            (() => {
+                              const pendingImgCount = countPendingCurriculumImages(
+                                lessons,
+                                cur.subject
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReviewingImagesSubject(cur.subject)
+                                  }
+                                  title="Mở Trạm duyệt ảnh nhanh cho toàn bộ giáo trình này"
+                                  className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${
+                                    pendingImgCount > 0
+                                      ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <ImageIcon className="h-3.5 w-3.5" />
+                                  {pendingImgCount > 0
+                                    ? `Duyệt ảnh (${pendingImgCount})`
+                                    : 'Duyệt ảnh'}
+                                </button>
+                              );
+                            })()}
                           <button
                             type="button"
                             onClick={() => openCreateLessonModal(cur.subject)}
@@ -2510,11 +2564,35 @@ export function LessonsPage() {
                                 eligible={cardEligible}
                                 isEnglishDeck={isEnglishDeck}
                                 selectedImageUrl={kw.imageUrl}
+                                isSkipped={Boolean(kw.imageSkipped)}
                                 suggestions={imageSuggestionsByTerm[termKey]}
                                 loading={Boolean(imageLoadingTerms[termKey])}
                                 hasFetched={Boolean(imageFetchedTerms[termKey])}
                                 onSelectImage={(url) =>
-                                  handleKeywordChange(index, 'imageUrl', url)
+                                  setKeywords((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === index
+                                        ? {
+                                            ...item,
+                                            imageUrl: url,
+                                            imageSkipped: false,
+                                          }
+                                        : item
+                                    )
+                                  )
+                                }
+                                onMarkSkipped={() =>
+                                  setKeywords((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === index
+                                        ? {
+                                            ...item,
+                                            imageUrl: '',
+                                            imageSkipped: true,
+                                          }
+                                        : item
+                                    )
+                                  )
                                 }
                                 onRequestSuggestions={(customQuery) =>
                                   loadSuggestionsForSingleCard(
@@ -3114,6 +3192,25 @@ export function LessonsPage() {
           student={null}
           isInstructorOrOwner={false}
           onClose={() => setViewingQuizHistory(null)}
+        />
+      )}
+
+      {/* Trạm duyệt ảnh nhanh xuyên suốt giáo trình */}
+      {isInstructorOrOwner && reviewingImagesSubject && studyClass && (
+        <CurriculumImageReviewModal
+          classId={studyClass.id}
+          subject={reviewingImagesSubject}
+          lessons={lessons}
+          onClose={() => setReviewingImagesSubject(null)}
+          onSavedLessons={(updatedByLessonId) => {
+            setLessons((prev) =>
+              prev.map((l) =>
+                updatedByLessonId[l.id]
+                  ? { ...l, keywords: updatedByLessonId[l.id] }
+                  : l
+              )
+            );
+          }}
         />
       )}
 
