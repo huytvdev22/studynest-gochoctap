@@ -70,6 +70,7 @@ import {
   buildVerifiedSummaryNote,
   computeVerifiedSrsOutcome,
   determineFlashcardSessionMode,
+  hydrateDeckCardsWithPoolImages,
   resolveCardTtsLang,
   type StudyDeckCard,
   type VerificationPlan,
@@ -358,7 +359,7 @@ type StudyPhase = 'flashcard' | 'matching' | 'quiz' | 'finished';
 
 export function FlashcardStudyModal({
   title,
-  cards,
+  cards: rawCards,
   srsStates,
   todayStr,
   distractorPool = [],
@@ -378,6 +379,12 @@ export function FlashcardStudyModal({
     summaryNote: string;
   }) => Promise<void>;
 }) {
+  // Đồng bộ ảnh mới nhất từ thư viện bài học (giúp bài giao trước khi duyệt ảnh vẫn hiện hình)
+  const cards = useMemo(
+    () => hydrateDeckCardsWithPoolImages(rawCards, distractorPool),
+    [rawCards, distractorPool]
+  );
+
   // Chốt chế độ khởi đầu khi mở modal để không bị đổi phase giữa chừng nếu props cập nhật
   const [resolvedMode] = useState<'learn' | 'verify'>(() => {
     if (initialMode === 'learn' || initialMode === 'verify') {

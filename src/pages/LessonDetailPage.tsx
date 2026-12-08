@@ -68,6 +68,7 @@ import {
   FlashcardStudyModal,
   SrsStatusBadge,
 } from '@/components/study/InteractiveStudyModals';
+import { buildDeckCardsFromLessons } from '@/lib/flashcardVerification';
 import { FlashcardImagePicker } from '@/components/study/FlashcardImagePicker';
 import {
   cleanLessonKeywordForStorage,
@@ -1649,6 +1650,7 @@ export function LessonDetailPage() {
           }))}
           srsStates={srsStates}
           todayStr={todayStr}
+          distractorPool={buildDeckCardsFromLessons(allLessons)}
           onClose={() => setShowFlashcardPlayer(false)}
           onSaveProgress={async ({ updatedSrsPatch, summaryNote }) => {
             try {

@@ -128,6 +128,87 @@ export function buildDeckCardsFromLessons(lessons: Lesson[]): StudyDeckCard[] {
 }
 
 /**
+ * Bổ sung `imageUrl` mới nhất từ danh sách bài học trong lớp (`referencePool`)
+ * cho các thẻ Flashcard nằm trong nhiệm vụ được giao từ trước khi giáo viên duyệt ảnh.
+ */
+export function hydrateDeckCardsWithPoolImages(
+  cards: StudyDeckCard[],
+  referencePool: StudyDeckCard[]
+): StudyDeckCard[] {
+  if (!referencePool || referencePool.length === 0) {
+    return cards;
+  }
+
+  const byLessonAndTerm = new Map<string, string>();
+  const bySubjectAndTerm = new Map<string, string>();
+  const byTermOnly = new Map<string, string>();
+
+  for (const ref of referencePool) {
+    const url = normalizeFlashcardImageUrl(ref.keyword?.imageUrl);
+    if (!url) continue;
+    const normTerm = normalizeMatchValue(ref.keyword.term || '');
+    if (!normTerm) continue;
+
+    if (ref.lessonId) {
+      const lessonKey = `${ref.lessonId}::${normTerm}`;
+      if (!byLessonAndTerm.has(lessonKey)) {
+        byLessonAndTerm.set(lessonKey, url);
+      }
+    }
+
+    const normSubject = normalizeMatchValue(ref.subject || '');
+    if (normSubject) {
+      const subjectKey = `${normSubject}::${normTerm}`;
+      if (!bySubjectAndTerm.has(subjectKey)) {
+        bySubjectAndTerm.set(subjectKey, url);
+      }
+    }
+
+    if (!byTermOnly.has(normTerm)) {
+      byTermOnly.set(normTerm, url);
+    }
+  }
+
+  if (byTermOnly.size === 0) {
+    return cards;
+  }
+
+  return cards.map((card) => {
+    if (
+      normalizeFlashcardImageUrl(card.keyword?.imageUrl) ||
+      card.keyword?.imageSkipped === true
+    ) {
+      return card;
+    }
+
+    const normTerm = normalizeMatchValue(card.keyword?.term || '');
+    if (!normTerm) return card;
+
+    const normSubject = normalizeMatchValue(card.subject || '');
+    const matchedUrl =
+      (card.lessonId
+        ? byLessonAndTerm.get(`${card.lessonId}::${normTerm}`)
+        : undefined) ||
+      (normSubject
+        ? bySubjectAndTerm.get(`${normSubject}::${normTerm}`)
+        : undefined) ||
+      byTermOnly.get(normTerm);
+
+    if (!matchedUrl) {
+      return card;
+    }
+
+    return {
+      ...card,
+      keyword: {
+        ...card.keyword,
+        imageUrl: matchedUrl,
+      },
+    };
+  });
+}
+
+/**
  * Xác định chế độ mở đầu của phiên học:
  * - `'learn'`: Còn ít nhất 1 thẻ mới chưa học (`level === 0`) -> lật Flashcard làm quen trước rồi kiểm chứng.
  * - `'verify'`: Toàn bộ thẻ đã từng học (`level >= 1`) -> vào thẳng Nối từ 2 cột & Trắc nghiệm ngẫu nhiên.

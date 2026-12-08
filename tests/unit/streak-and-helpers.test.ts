@@ -61,6 +61,7 @@ import {
   buildVerifiedSummaryNote,
   computeVerifiedSrsOutcome,
   determineFlashcardSessionMode,
+  hydrateDeckCardsWithPoolImages,
   type StudyDeckCard,
 } from '@/lib/flashcardVerification';
 import {
@@ -2186,6 +2187,128 @@ describe('Flashcard Image Suggestions & Eligibility', () => {
         (q) => q.direction === 'meaning_to_term' || q.direction === 'term_to_meaning'
       )
     ).toBe(true);
+  });
+
+  it('hydrateDeckCardsWithPoolImages đồng bộ ảnh mới nhất từ thư viện bài học cho các nhiệm vụ đã giao trước đó', () => {
+    const legacyTaskCards: StudyDeckCard[] = [
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: { term: 'apple', meaning: 'quả táo', example: '' },
+      },
+      {
+        lessonId: 'les_old_deleted',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: { term: 'kite', meaning: 'cái diều', example: '' },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'watch',
+          meaning: 'đồng hồ',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/2549/2549_300.png',
+        },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'cat',
+          meaning: 'con mèo',
+          example: '',
+          imageSkipped: true,
+        },
+      },
+    ];
+
+    const pool: StudyDeckCard[] = [
+      {
+        lessonId: 'les_other',
+        subject: 'Everybody Up 2',
+        unitTitle: 'Unit 3',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'apple',
+          meaning: 'quả táo xanh',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/9999/9999_300.png',
+        },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'apple',
+          meaning: 'quả táo đỏ',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/2462/2462_300.png',
+        },
+      },
+      {
+        lessonId: 'les_2',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 2',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'kite',
+          meaning: 'cái diều',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/2350/2350_300.png',
+        },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'watch',
+          meaning: 'đồng hồ',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/1111/1111_300.png',
+        },
+      },
+      {
+        lessonId: 'les_1',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'cat',
+          meaning: 'con mèo',
+          example: '',
+          imageUrl: 'https://static.arasaac.org/pictograms/2406/2406_300.png',
+        },
+      },
+    ];
+
+    const hydrated = hydrateDeckCardsWithPoolImages(legacyTaskCards, pool);
+    // Ưu tiên khớp đúng lessonId + term thay vì bài khác
+    expect(hydrated[0].keyword.imageUrl).toBe(
+      'https://static.arasaac.org/pictograms/2462/2462_300.png'
+    );
+    // Fallback theo subject + term khi lessonId không còn khớp
+    expect(hydrated[1].keyword.imageUrl).toBe(
+      'https://static.arasaac.org/pictograms/2350/2350_300.png'
+    );
+    // Giữ nguyên ảnh sẵn có của thẻ
+    expect(hydrated[2].keyword.imageUrl).toBe(
+      'https://static.arasaac.org/pictograms/2549/2549_300.png'
+    );
+    // Không tự gắn ảnh cho thẻ đã chủ động đánh dấu bỏ qua
+    expect(hydrated[3].keyword.imageUrl).toBeUndefined();
   });
 });
 
