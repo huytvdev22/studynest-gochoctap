@@ -12,6 +12,7 @@ import {
   type SrsBucket,
   type SrsReviewRating,
 } from './studyAiAndSrs';
+import { normalizeFlashcardImageUrl } from './flashcardImageSuggestions';
 
 export interface StudyDeckCard {
   lessonId: string;
@@ -38,7 +39,17 @@ export interface MatchingBoard {
   rightItems: MatchingPairItem[];
 }
 
-export type VerificationQuizDirection = 'meaning_to_term' | 'term_to_meaning';
+export type VerificationQuizDirection =
+  | 'meaning_to_term'
+  | 'term_to_meaning'
+  | 'term_to_image'
+  | 'image_to_term';
+
+export interface VerificationQuizOptionImage {
+  url: string;
+  term: string;
+  meaning: string;
+}
 
 export interface VerificationQuizItem {
   id: string;
@@ -46,9 +57,11 @@ export interface VerificationQuizItem {
   card: StudyDeckCard;
   direction: VerificationQuizDirection;
   prompt: string;
+  promptImageUrl?: string;
   spokenText?: string;
   spokenLang?: SupportedTtsLang;
   options: string[];
+  optionImages?: VerificationQuizOptionImage[];
   correctIndex: number;
 }
 
@@ -287,6 +300,7 @@ export function buildVerificationPlan(params: {
 
   const quizItems: VerificationQuizItem[] = [];
   const quizCardKeys: string[] = [];
+  let imageQuestionCounter = 0;
 
   quizTargets.forEach((targetCard, idx) => {
     const targetKey = makeSrsCardKey(targetCard.lessonId, targetCard.keyword.term);
@@ -295,6 +309,9 @@ export function buildVerificationPlan(params: {
     const targetSubject = targetCard.subject.trim().toLowerCase();
     const targetType = targetCard.keyword.cardType || 'vocab';
     const activeTtsLang = resolveCardTtsLang(targetCard);
+    const targetImageUrl = normalizeFlashcardImageUrl(
+      targetCard.keyword.imageUrl
+    );
 
     const cardKeySet = new Set(
       validCards.map((c) => makeSrsCardKey(c.lessonId, c.keyword.term))
@@ -336,8 +353,117 @@ export function buildVerificationPlan(params: {
       return;
     }
 
-    const direction: VerificationQuizDirection =
+    // Tìm thêm tối đa 3 thẻ nhiễu có ảnh hợp lệ, không trùng ảnh/từ/nghĩa để tạo câu hỏi Chọn tranh
+    const imageDistractors: Array<{ card: StudyDeckCard; imageUrl: string }> = [];
+    if (targetImageUrl) {
+      const seenImgUrls = new Set<string>([targetImageUrl]);
+      const seenImgTerms = new Set<string>([normalizeMatchValue(targetTerm)]);
+      const seenImgMeanings = new Set<string>([
+        normalizeMatchValue(targetMeaning),
+      ]);
+
+      for (const cand of sortedCandidates) {
+        if (imageDistractors.length >= 3) break;
+        const candImageUrl = normalizeFlashcardImageUrl(cand.keyword.imageUrl);
+        if (!candImageUrl || seenImgUrls.has(candImageUrl)) continue;
+        const cTerm = normalizeMatchValue(cand.keyword.term);
+        const cMeaning = normalizeMatchValue(cand.keyword.meaning);
+        if (seenImgTerms.has(cTerm) || seenImgMeanings.has(cMeaning)) continue;
+        seenImgUrls.add(candImageUrl);
+        seenImgTerms.add(cTerm);
+        seenImgMeanings.add(cMeaning);
+        imageDistractors.push({ card: cand, imageUrl: candImageUrl });
+      }
+    }
+
+    const textFallbackDirection: VerificationQuizDirection =
       idx % 2 === 0 ? 'meaning_to_term' : 'term_to_meaning';
+
+    let direction: VerificationQuizDirection = textFallbackDirection;
+    if (targetImageUrl) {
+      if (imageDistractors.length >= 2) {
+        const slot = imageQuestionCounter % 3;
+        direction =
+          slot === 0
+            ? 'term_to_image'
+            : slot === 1
+            ? 'image_to_term'
+            : textFallbackDirection;
+      } else {
+        direction =
+          imageQuestionCounter % 2 === 0
+            ? 'image_to_term'
+            : textFallbackDirection;
+      }
+      imageQuestionCounter += 1;
+    }
+
+    if (direction === 'term_to_image' && targetImageUrl) {
+      const imageChoices = [
+        {
+          url: targetImageUrl,
+          term: targetTerm,
+          meaning: targetMeaning,
+          isCorrect: true,
+        },
+        ...imageDistractors.map((d) => ({
+          url: d.imageUrl,
+          term: d.card.keyword.term.trim(),
+          meaning: d.card.keyword.meaning.trim(),
+          isCorrect: false,
+        })),
+      ];
+      const shuffledImageChoices = shuffleFn(imageChoices);
+      const correctIndex = shuffledImageChoices.findIndex((o) => o.isCorrect);
+
+      quizItems.push({
+        id: `vquiz_${idx + 1}_${targetKey}`,
+        cardKey: targetKey,
+        card: targetCard,
+        direction: 'term_to_image',
+        prompt: activeTtsLang
+          ? `Chọn bức tranh đúng với từ "${targetTerm}"`
+          : `Chọn hình minh họa đúng cho "${targetTerm}"`,
+        spokenText: targetTerm,
+        spokenLang: activeTtsLang || undefined,
+        options: shuffledImageChoices.map((o) => o.meaning),
+        optionImages: shuffledImageChoices.map((o) => ({
+          url: o.url,
+          term: o.term,
+          meaning: o.meaning,
+        })),
+        correctIndex,
+      });
+      quizCardKeys.push(targetKey);
+      return;
+    }
+
+    if (direction === 'image_to_term' && targetImageUrl) {
+      const indexedOptions = [
+        { text: targetTerm, isCorrect: true },
+        ...distractors.map((d) => ({
+          text: d.keyword.term.trim(),
+          isCorrect: false,
+        })),
+      ];
+      const shuffledOptions = shuffleFn(indexedOptions);
+      const correctIndex = shuffledOptions.findIndex((o) => o.isCorrect);
+
+      quizItems.push({
+        id: `vquiz_${idx + 1}_${targetKey}`,
+        cardKey: targetKey,
+        card: targetCard,
+        direction: 'image_to_term',
+        prompt: activeTtsLang
+          ? 'Bức tranh này ứng với từ tiếng Anh nào?'
+          : 'Hình minh họa này ứng với từ nào?',
+        promptImageUrl: targetImageUrl,
+        options: shuffledOptions.map((o) => o.text),
+        correctIndex,
+      });
+      quizCardKeys.push(targetKey);
+      return;
+    }
 
     const rawOptions =
       direction === 'meaning_to_term'

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ImageOff,
   Link2,
   Lock,
   Music,
@@ -630,6 +631,40 @@ export function FlashcardStudyModal({
     }
   }, [isReferencePreview, refIndex, currentIndex, cards, brokenImageUrls]);
 
+  // Prefetch ảnh cho câu hiện tại & câu kế tiếp trong chặng Trắc nghiệm & Chọn tranh
+  useEffect(() => {
+    if (phase !== 'quiz' || isReferencePreview || typeof window === 'undefined') {
+      return;
+    }
+    const items = [
+      verificationPlan.quizItems[quizIndex],
+      verificationPlan.quizItems[quizIndex + 1],
+    ];
+    const urls = new Set<string>();
+    for (const item of items) {
+      if (!item) continue;
+      if (item.promptImageUrl) urls.add(item.promptImageUrl);
+      for (const imgOpt of item.optionImages || []) {
+        if (imgOpt.url) urls.add(imgOpt.url);
+      }
+      const cardImg = normalizeFlashcardImageUrl(item.card.keyword.imageUrl);
+      if (cardImg) urls.add(cardImg);
+    }
+
+    for (const url of urls) {
+      if (brokenImageUrls[url]) continue;
+      const img = new window.Image();
+      img.referrerPolicy = 'no-referrer';
+      img.src = url;
+    }
+  }, [
+    phase,
+    isReferencePreview,
+    quizIndex,
+    verificationPlan.quizItems,
+    brokenImageUrls,
+  ]);
+
   useEffect(() => {
     if (!activeStepTimer.active || timerPaused || secondsLeft <= 0) {
       return;
@@ -1157,12 +1192,22 @@ export function FlashcardStudyModal({
   // Danh sách các chặng hiển thị trên thanh Stepper
   const hasMatching = verificationPlan.matchingBoards.length > 0;
   const hasQuiz = verificationPlan.quizItems.length > 0;
+  const hasImageQuiz = verificationPlan.quizItems.some(
+    (q) => q.direction === 'term_to_image' || q.direction === 'image_to_term'
+  );
   const stepperItems: Array<{ id: StudyPhase; label: string }> = [
     ...(resolvedMode === 'learn'
       ? [{ id: 'flashcard' as const, label: 'Lật thẻ làm quen' }]
       : []),
     ...(hasMatching ? [{ id: 'matching' as const, label: 'Nối từ 2 cột' }] : []),
-    ...(hasQuiz ? [{ id: 'quiz' as const, label: 'Trắc nghiệm' }] : []),
+    ...(hasQuiz
+      ? [
+          {
+            id: 'quiz' as const,
+            label: hasImageQuiz ? 'Trắc nghiệm & Chọn tranh' : 'Trắc nghiệm',
+          },
+        ]
+      : []),
     { id: 'finished' as const, label: 'Kết quả' },
   ];
   const activeStepIdx = stepperItems.findIndex((s) => s.id === phase);
@@ -1754,7 +1799,9 @@ export function FlashcardStudyModal({
                   {boardIndex + 1 < verificationPlan.matchingBoards.length
                     ? 'Sang bảng nối tiếp theo'
                     : hasQuiz
-                    ? 'Tiếp tục: Trắc nghiệm ngẫu nhiên'
+                    ? hasImageQuiz
+                      ? 'Tiếp tục: Trắc nghiệm & Chọn tranh'
+                      : 'Tiếp tục: Trắc nghiệm ngẫu nhiên'
                     : 'Xem kết quả'}
                 </span>
                 <ArrowRight className="h-4 w-4" />
@@ -1794,7 +1841,11 @@ export function FlashcardStudyModal({
                     Câu kiểm chứng {quizIndex + 1} / {verificationPlan.quizItems.length}
                   </span>
                   <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800 dark:bg-violet-950/70 dark:text-violet-300">
-                    {currentQuizItem.direction === 'meaning_to_term'
+                    {currentQuizItem.direction === 'term_to_image'
+                      ? 'Nghe & Nhìn từ -> Chọn tranh'
+                      : currentQuizItem.direction === 'image_to_term'
+                      ? 'Nhìn tranh -> Chọn từ'
+                      : currentQuizItem.direction === 'meaning_to_term'
                       ? 'Đảo chiều: Nghĩa -> Từ'
                       : 'Từ -> Chọn nghĩa'}
                   </span>
@@ -1855,66 +1906,185 @@ export function FlashcardStudyModal({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {currentQuizItem.options.map((opt, optIdx) => {
-                      const isOptionCorrect = optIdx === currentQuizItem.correctIndex;
-                      const isPicked = chosenIdx === optIdx;
-                      const showAudio = shouldShowQuizOptionAudio(opt, quizCardTts);
+                  {/* Tranh minh họa trên đề bài cho dạng Nhìn tranh -> Chọn từ */}
+                  {currentQuizItem.direction === 'image_to_term' &&
+                    currentQuizItem.promptImageUrl &&
+                    (!brokenImageUrls[currentQuizItem.promptImageUrl] ? (
+                      <div className="flex justify-center">
+                        <div className="h-36 w-36 sm:h-40 sm:w-40 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs flex items-center justify-center overflow-hidden dark:border-slate-700">
+                          <img
+                            src={currentQuizItem.promptImageUrl}
+                            alt="Hình minh họa câu hỏi"
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenImageUrls((prev) => ({
+                                ...prev,
+                                [currentQuizItem.promptImageUrl!]: true,
+                              }))
+                            }
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-bold text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                        Gợi ý nghĩa (ảnh tạm thời không tải được): &ldquo;
+                        {currentQuizItem.card.keyword.meaning}&rdquo;
+                      </div>
+                    ))}
 
-                      let optClass =
-                        'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
-                      if (isQuizResolved) {
-                        if (isOptionCorrect) {
-                          optClass =
-                            'border-emerald-600 bg-emerald-50 text-emerald-950 font-extrabold dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-200';
-                        } else if (isPicked) {
-                          optClass =
-                            'border-rose-500 bg-rose-50 text-rose-900 line-through dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200';
-                        } else {
-                          optClass =
-                            'border-slate-200 bg-white/60 text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500';
+                  {/* Lưới 4 tranh đáp án cho dạng Nghe & Nhìn từ -> Chọn tranh */}
+                  {currentQuizItem.direction === 'term_to_image' &&
+                  currentQuizItem.optionImages &&
+                  currentQuizItem.optionImages.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-3">
+                      {currentQuizItem.optionImages.map((imgOpt, optIdx) => {
+                        const isOptionCorrect =
+                          optIdx === currentQuizItem.correctIndex;
+                        const isPicked = chosenIdx === optIdx;
+                        const isImgBroken = Boolean(brokenImageUrls[imgOpt.url]);
+
+                        let tileClass =
+                          'border-slate-200 bg-white hover:border-brand-400 hover:shadow-sm dark:border-slate-700 dark:bg-slate-900';
+                        if (isQuizResolved) {
+                          if (isOptionCorrect) {
+                            tileClass =
+                              'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/25 dark:border-emerald-500 dark:bg-emerald-950/50';
+                          } else if (isPicked) {
+                            tileClass =
+                              'border-rose-500 bg-rose-50 ring-2 ring-rose-500/20 dark:border-rose-600 dark:bg-rose-950/45';
+                          } else {
+                            tileClass =
+                              'border-slate-200 bg-white/60 opacity-55 dark:border-slate-800 dark:bg-slate-900/50';
+                          }
                         }
-                      }
 
-                      return (
-                        <div
-                          key={optIdx}
-                          className={`flex items-stretch rounded-2xl border text-xs sm:text-sm font-semibold transition ${optClass}`}
-                        >
+                        return (
                           <button
+                            key={optIdx}
                             type="button"
                             disabled={isQuizResolved}
                             onClick={(e) =>
                               handleAnswerVerificationQuiz(optIdx, e)
                             }
-                            className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 text-left rounded-l-2xl disabled:cursor-default"
+                            className={`relative flex flex-col items-center justify-between gap-2 rounded-2xl border-2 p-2.5 transition disabled:cursor-default ${tileClass}`}
                           >
-                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                              {String.fromCharCode(65 + optIdx)}
-                            </span>
-                            <span className="flex-1 break-words">{opt}</span>
-                            {isQuizResolved && isOptionCorrect && (
-                              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                            )}
-                            {isAnswered && isPicked && !isOptionCorrect && (
-                              <XCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                            <div className="flex w-full items-center justify-between">
+                              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                {String.fromCharCode(65 + optIdx)}
+                              </span>
+                              {isQuizResolved && isOptionCorrect && (
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                              )}
+                              {isAnswered && isPicked && !isOptionCorrect && (
+                                <XCircle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+                              )}
+                            </div>
+
+                            <div className="flex h-28 sm:h-32 w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-2">
+                              {!isImgBroken ? (
+                                <img
+                                  src={imgOpt.url}
+                                  alt={`Đáp án ${String.fromCharCode(65 + optIdx)}`}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenImageUrls((prev) => ({
+                                      ...prev,
+                                      [imgOpt.url]: true,
+                                    }))
+                                  }
+                                  className="h-full w-full object-contain"
+                                />
+                              ) : (
+                                <div className="flex flex-col items-center gap-1 px-2 text-center text-xs font-semibold text-slate-500">
+                                  <ImageOff className="h-5 w-5" />
+                                  <span>{imgOpt.meaning}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {isQuizResolved && (
+                              <div className="w-full text-center leading-tight">
+                                <div className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                                  {imgOpt.term}
+                                </div>
+                                <div className="truncate text-xs text-slate-500 dark:text-slate-400">
+                                  {imgOpt.meaning}
+                                </div>
+                              </div>
                             )}
                           </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {currentQuizItem.options.map((opt, optIdx) => {
+                        const isOptionCorrect =
+                          optIdx === currentQuizItem.correctIndex;
+                        const isPicked = chosenIdx === optIdx;
+                        const showAudio = shouldShowQuizOptionAudio(
+                          opt,
+                          quizCardTts
+                        );
 
-                          {showAudio && (
+                        let optClass =
+                          'border-slate-200 bg-white text-slate-800 hover:border-brand-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+                        if (isQuizResolved) {
+                          if (isOptionCorrect) {
+                            optClass =
+                              'border-emerald-600 bg-emerald-50 text-emerald-950 font-extrabold dark:border-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-200';
+                          } else if (isPicked) {
+                            optClass =
+                              'border-rose-500 bg-rose-50 text-rose-900 line-through dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200';
+                          } else {
+                            optClass =
+                              'border-slate-200 bg-white/60 text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500';
+                          }
+                        }
+
+                        return (
+                          <div
+                            key={optIdx}
+                            className={`flex items-stretch rounded-2xl border text-xs sm:text-sm font-semibold transition ${optClass}`}
+                          >
                             <button
                               type="button"
-                              onClick={() => speakTextWithTts(opt, quizCardTts, false)}
-                              title={`Nghe đáp án ${String.fromCharCode(65 + optIdx)}`}
-                              className="shrink-0 px-2.5 border-l border-slate-200/80 text-slate-500 hover:text-brand-600 dark:border-slate-700 dark:text-slate-400"
+                              disabled={isQuizResolved}
+                              onClick={(e) =>
+                                handleAnswerVerificationQuiz(optIdx, e)
+                              }
+                              className="flex-1 min-w-0 flex items-center gap-2.5 px-3.5 py-3 text-left rounded-l-2xl disabled:cursor-default"
                             >
-                              <Volume2 className="h-3.5 w-3.5" />
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                {String.fromCharCode(65 + optIdx)}
+                              </span>
+                              <span className="flex-1 break-words">{opt}</span>
+                              {isQuizResolved && isOptionCorrect && (
+                                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              )}
+                              {isAnswered && isPicked && !isOptionCorrect && (
+                                <XCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                              )}
                             </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+
+                            {showAudio && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speakTextWithTts(opt, quizCardTts, false)
+                                }
+                                title={`Nghe đáp án ${String.fromCharCode(65 + optIdx)}`}
+                                className="shrink-0 px-2.5 border-l border-slate-200/80 text-slate-500 hover:text-brand-600 dark:border-slate-700 dark:text-slate-400"
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {/* Phản hồi sau khi chọn hoặc hết giờ */}
                   {isQuizResolved && (
@@ -1956,59 +2126,85 @@ export function FlashcardStudyModal({
                             Tự động xếp Cần ôn (+1 ngày)
                           </span>
                         </div>
-                        <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-1.5 dark:border-slate-800 dark:bg-slate-900">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <span className="text-base font-black text-slate-900 dark:text-white">
-                                {currentQuizItem.card.keyword.term}
-                              </span>
-                              {currentQuizItem.card.keyword.pronunciation && (
-                                <span className="ml-2 text-xs font-mono text-brand-700 dark:text-brand-400">
-                                  {currentQuizItem.card.keyword.pronunciation}
+                        <div className="rounded-xl border border-slate-200 bg-white p-3.5 flex items-start gap-3 dark:border-slate-800 dark:bg-slate-900">
+                          {(() => {
+                            const reviewImgUrl = normalizeFlashcardImageUrl(
+                              currentQuizItem.card.keyword.imageUrl
+                            );
+                            if (!reviewImgUrl || brokenImageUrls[reviewImgUrl]) {
+                              return null;
+                            }
+                            return (
+                              <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-1">
+                                <img
+                                  src={reviewImgUrl}
+                                  alt={currentQuizItem.card.keyword.meaning}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenImageUrls((prev) => ({
+                                      ...prev,
+                                      [reviewImgUrl]: true,
+                                    }))
+                                  }
+                                  className="h-full w-full object-contain"
+                                />
+                              </div>
+                            );
+                          })()}
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="text-base font-black text-slate-900 dark:text-white">
+                                  {currentQuizItem.card.keyword.term}
                                 </span>
+                                {currentQuizItem.card.keyword.pronunciation && (
+                                  <span className="ml-2 text-xs font-mono text-brand-700 dark:text-brand-400">
+                                    {currentQuizItem.card.keyword.pronunciation}
+                                  </span>
+                                )}
+                              </div>
+                              {quizCardTts && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      speakTextWithTts(
+                                        currentQuizItem.card.keyword.term,
+                                        quizCardTts,
+                                        false
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 dark:bg-brand-950 dark:text-brand-300"
+                                  >
+                                    <Volume2 className="h-3 w-3" />
+                                    Nghe
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      speakTextWithTts(
+                                        currentQuizItem.card.keyword.term,
+                                        quizCardTts,
+                                        true
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                  >
+                                    <Turtle className="h-3 w-3" />
+                                    Chậm
+                                  </button>
+                                </div>
                               )}
                             </div>
-                            {quizCardTts && (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    speakTextWithTts(
-                                      currentQuizItem.card.keyword.term,
-                                      quizCardTts,
-                                      false
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold text-brand-700 dark:bg-brand-950 dark:text-brand-300"
-                                >
-                                  <Volume2 className="h-3 w-3" />
-                                  Nghe
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    speakTextWithTts(
-                                      currentQuizItem.card.keyword.term,
-                                      quizCardTts,
-                                      true
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                                >
-                                  <Turtle className="h-3 w-3" />
-                                  Chậm
-                                </button>
+                            <div className="text-sm font-extrabold text-brand-700 dark:text-brand-300">
+                              Nghĩa: {currentQuizItem.card.keyword.meaning}
+                            </div>
+                            {currentQuizItem.card.keyword.example && (
+                              <div className="text-xs text-slate-600 dark:text-slate-400">
+                                Ví dụ: {currentQuizItem.card.keyword.example}
                               </div>
                             )}
                           </div>
-                          <div className="text-sm font-extrabold text-brand-700 dark:text-brand-300">
-                            Nghĩa: {currentQuizItem.card.keyword.meaning}
-                          </div>
-                          {currentQuizItem.card.keyword.example && (
-                            <div className="text-xs text-slate-600 dark:text-slate-400">
-                              Ví dụ: {currentQuizItem.card.keyword.example}
-                            </div>
-                          )}
                         </div>
                       </div>
                     )

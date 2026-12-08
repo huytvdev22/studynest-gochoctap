@@ -2067,6 +2067,126 @@ describe('Flashcard Image Suggestions & Eligibility', () => {
     expect('imageUrl' in cleanedSkipped).toBe(false);
     expect(cleanedSkipped.imageSkipped).toBe(true);
   });
+
+  it('sinh câu hỏi Chọn tranh (term_to_image & image_to_term) khi bộ thẻ có ảnh hợp lệ và giữ nguyên câu chữ khi thiếu ảnh', () => {
+    const withImages: StudyDeckCard[] = [
+      {
+        lessonId: 'les_img',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'apple',
+          meaning: 'quả táo',
+          example: '',
+          cardType: 'vocab',
+          imageUrl: 'https://static.arasaac.org/pictograms/2462/2462_300.png',
+        },
+      },
+      {
+        lessonId: 'les_img',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'cat',
+          meaning: 'con mèo',
+          example: '',
+          cardType: 'vocab',
+          imageUrl: 'https://static.arasaac.org/pictograms/2406/2406_300.png',
+        },
+      },
+      {
+        lessonId: 'les_img',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'kite',
+          meaning: 'cái diều',
+          example: '',
+          cardType: 'vocab',
+          imageUrl: 'https://static.arasaac.org/pictograms/2350/2350_300.png',
+        },
+      },
+      {
+        lessonId: 'les_img',
+        subject: 'Everybody Up 1',
+        unitTitle: 'Unit 1',
+        ttsLang: 'en-US',
+        keyword: {
+          term: 'pencil',
+          meaning: 'bút chì',
+          example: '',
+          cardType: 'vocab',
+          imageUrl: 'https://static.arasaac.org/pictograms/2440/2440_300.png',
+        },
+      },
+    ];
+
+    const planWithImages = buildVerificationPlan({
+      cards: withImages,
+      srsStates: {},
+      todayStr: '2026-12-08',
+      shuffleFn: (arr) => [...arr],
+    });
+
+    const termToImgQ = planWithImages.quizItems.find(
+      (q) => q.direction === 'term_to_image'
+    );
+    expect(termToImgQ).toBeDefined();
+    expect(termToImgQ?.optionImages).toHaveLength(4);
+    expect(new Set(termToImgQ?.optionImages?.map((o) => o.url)).size).toBe(4);
+    expect(termToImgQ?.spokenText).toBe('apple');
+    expect(termToImgQ?.spokenLang).toBe('en-US');
+    expect(termToImgQ?.optionImages?.[termToImgQ.correctIndex]?.term).toBe(
+      'apple'
+    );
+
+    const imgToTermQ = planWithImages.quizItems.find(
+      (q) => q.direction === 'image_to_term'
+    );
+    expect(imgToTermQ).toBeDefined();
+    expect(imgToTermQ?.promptImageUrl).toBe(
+      'https://static.arasaac.org/pictograms/2406/2406_300.png'
+    );
+    expect(imgToTermQ?.spokenText).toBeUndefined();
+    expect(imgToTermQ?.options[imgToTermQ.correctIndex]).toBe('cat');
+
+    // Bộ thẻ chỉ có 1 thẻ có ảnh -> không sinh term_to_image thiếu hình, chỉ dùng image_to_term/chữ
+    const singleImageOnly: StudyDeckCard[] = withImages.map((c, idx) =>
+      idx === 0 ? c : { ...c, keyword: { ...c.keyword, imageUrl: '' } }
+    );
+    const planSingleImg = buildVerificationPlan({
+      cards: singleImageOnly,
+      srsStates: {},
+      todayStr: '2026-12-08',
+      shuffleFn: (arr) => [...arr],
+    });
+    expect(
+      planSingleImg.quizItems.some((q) => q.direction === 'term_to_image')
+    ).toBe(false);
+    expect(
+      planSingleImg.quizItems.some((q) => q.direction === 'image_to_term')
+    ).toBe(true);
+
+    // Bộ thẻ không có ảnh -> giữ 100% trắc nghiệm chữ
+    const noImages: StudyDeckCard[] = withImages.map((c) => ({
+      ...c,
+      keyword: { ...c.keyword, imageUrl: '' },
+    }));
+    const planNoImages = buildVerificationPlan({
+      cards: noImages,
+      srsStates: {},
+      todayStr: '2026-12-08',
+      shuffleFn: (arr) => [...arr],
+    });
+    expect(
+      planNoImages.quizItems.every(
+        (q) => q.direction === 'meaning_to_term' || q.direction === 'term_to_meaning'
+      )
+    ).toBe(true);
+  });
 });
 
 
